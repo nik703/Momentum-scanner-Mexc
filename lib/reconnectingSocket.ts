@@ -7,10 +7,13 @@ export interface ReconnectingSocketOptions {
   urls: readonly string[];
   /** Runs on every (re)connect: subscribe here. */
   onOpen: (send: (data: string) => void) => void;
-  onMessage: (data: string) => void;
+  /** `send` lets a parser answer server-initiated application pings (e.g. HTX). */
+  onMessage: (data: string, send: (data: string) => boolean) => void;
   onStatus?: (s: SocketStatus) => void;
-  /** Heartbeat payload sent every `heartbeatMs` while open. */
-  heartbeat?: { ms: number; payload: string };
+  /** Heartbeat payload sent every `ms` while open (a function for payloads that carry a timestamp). */
+  heartbeat?: { ms: number; payload: string | (() => string) };
+  /** "gzip": binary frames are gzip-compressed JSON (HTX) and are inflated before onMessage. */
+  binary?: "gzip";
   /** Reconnect if nothing is received for this long (default 60s). */
   staleMs?: number;
 }
@@ -81,6 +84,7 @@ export class ReconnectingSocket {
       return;
     }
     this.ws = ws;
+    if (this.opts.binary) ws.binaryType = "arraybuffer";
 
     ws.onopen = () => {
       this.attempts = 0;
@@ -95,20 +99,28 @@ export class ReconnectingSocket {
             this.restart();
             return;
           }
-          if (hb) this.send(hb.payload);
+          if (hb) this.send(typeof hb.payload === "function" ? hb.payload() : hb.payload);
         },
         hb?.ms ?? 15_000,
       );
     };
     ws.onmessage = (ev: MessageEvent) => {
       this.lastMsgAt = Date.now();
-      // Text frames only (binary blobs are ignored), and oversized frames are dropped unparsed.
-      if (typeof ev.data !== "string" || ev.data.length > MAX_FRAME_CHARS) return;
-      try {
-        this.opts.onMessage(ev.data);
-      } catch {
-        /* a malformed frame must never escape into the event loop or stop later frames */
+      if (typeof ev.data === "string") {
+        // Oversized frames are dropped unparsed.
+        if (ev.data.length <= MAX_FRAME_CHARS) this.deliver(ws, ev.data);
+        return;
       }
+      // Binary frames are only accepted from gzip sources; anything else is ignored.
+      if (this.opts.binary !== "gzip" || !(ev.data instanceof ArrayBuffer) || ev.data.byteLength > MAX_FRAME_CHARS) return;
+      const buf = ev.data;
+      // Inflate in arrival order: one chain per socket keeps frames ordered.
+      this.inflateChain = this.inflateChain
+        .then(() => gunzipText(buf))
+        .then((text) => {
+          if (text !== null) this.deliver(ws, text);
+        })
+        .catch(() => {});
     };
     ws.onerror = () => {
       /* onclose follows */
@@ -117,6 +129,17 @@ export class ReconnectingSocket {
       if (this.ws === ws) this.ws = null;
       this.scheduleRetry();
     };
+  }
+
+  private inflateChain: Promise<void> = Promise.resolve();
+
+  private deliver(ws: WebSocket, data: string) {
+    if (this.ws !== ws || this.closed) return; // late frame from a socket that was replaced
+    try {
+      this.opts.onMessage(data, this.send);
+    } catch {
+      /* a malformed frame must never escape into the event loop or stop later frames */
+    }
   }
 
   private restart() {
@@ -148,5 +171,35 @@ export class ReconnectingSocket {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.hbTimer = null;
     this.retryTimer = null;
+  }
+}
+
+/** gzip -> UTF-8 text with the browser's DecompressionStream; null if unsupported, corrupt or too large. */
+async function gunzipText(buf: ArrayBuffer): Promise<string | null> {
+  if (typeof DecompressionStream === "undefined") return null;
+  try {
+    const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"));
+    const reader = stream.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_FRAME_CHARS) {
+        await reader.cancel();
+        return null; // decompression bomb guard
+      }
+      chunks.push(value);
+    }
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) {
+      out.set(c, off);
+      off += c.byteLength;
+    }
+    return new TextDecoder().decode(out);
+  } catch {
+    return null;
   }
 }

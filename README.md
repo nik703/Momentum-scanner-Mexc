@@ -82,10 +82,7 @@ While a coin is open:
 - **Only these requests and streams run:**
   - one `GET /api/contract/{symbol}`;
   - the coin's three MEXC channels;
-  - liquidation streams for that coin's base asset:
-    - Binance per-symbol `…@forceOrder` streams (one combined socket);
-    - Bybit `allLiquidation.{BASE}USDT`, exactly one topic;
-    - OKX metadata fetched only for `{BASE}-USDT-SWAP` and `{BASE}-USD-SWAP`, with no OKX socket if OKX doesn't list the coin.
+  - one socket per enabled cross-exchange source, each scoped to the coin's base asset (see [Cross-exchange data sources](#cross-exchange-data-sources)). A venue that doesn't list the coin gets no socket.
 - **Search makes no requests.** The lookup list is fetched once while the scanner is showing, and searching inside the drawer filters it in memory.
 
 Closing the drawer resubscribes `sub.tickers`. If the last `/api/scanner` sync is more than 45s old, it runs one immediate sync, then restarts the 60s interval. For 3s after closing, and while that catch-up sync runs plus 1.5s after it lands, each new ranking frame silently re-seeds the known Top 15 sets, so closing never causes a burst of late Top 10 chimes.
@@ -117,7 +114,7 @@ Every sound is synthesized with Web Audio: sine oscillators with click-free expo
 | `playShortLiqPing()` | 880 → 1245 Hz, ascending, 160ms | A live SHORT liquidation (forced buy, bullish squeeze) for the contract open in the drawer |
 | `playLongLiqPing()` | 740 → 554 Hz, descending, 160ms | A live LONG liquidation (forced sell, bearish flush) for the contract open in the drawer |
 
-- **90ms spacing.** Liquidation pings are spaced at least 90ms apart, so simultaneous fills from Binance, Bybit and OKX play in sequence instead of stacking. During a big cascade, at most about 0.72s of pings is queued and any extra are dropped.
+- **90ms spacing.** Liquidation pings are spaced at least 90ms apart, so simultaneous fills from several venues play in sequence instead of stacking. During a big cascade, at most about 0.72s of pings is queued and any extra are dropped.
 - **Live events only.** Pings fire only for events the browser receives after the drawer opened. The check uses local receive time, not the exchange's timestamp, because exchange clocks differ from yours: a fill stamped just before you opened the drawer may arrive after it. Switching contracts remounts the drawer, which re-arms this check.
 - **Preview buttons.** The `▼ Long` / `▲ Short` buttons in the drawer's Liquidations header play each ping; clicking one also unlocks browser audio.
 
@@ -135,7 +132,7 @@ Click any leaderboard row, or look up **any** active MEXC USDT-M contract from t
 | Lookup list | `app/api/symbols/route.ts` | Every active `*_USDT` perpetual, cached for 60s. |
 | Live contract feed | `lib/contractFeed.ts` | `sub.kline` (Min1), `sub.deal` (`compress:false`) and `sub.ticker`. Sends `unsub.*` on symbol change or close. |
 | Chart | `components/MicroChart.tsx`, `lib/chartViewport.ts` | Plain `<canvas>`, backing store scaled by DPR, crosshair with OHLCV readout. **1M** = 60 live Min1 candles. **10S** = 10-second candles (up to 90, 15 minutes). **1S** = 1-second candles (up to 180, 3 minutes). Both come from the last 100 REST trades plus live `sub.deal` trades (`compress:false, reduce:false`), deduplicated by trade id. The **Smooth** toggle (`mexc_chart_smooth`, default on) applies to 10S and 1S. It anchors each candle to the previous close so there are no gaps, applies Heikin-Ashi smoothing, and draws bodies at least 3px tall. The live price line, axis tags and OHLCV readout always show the exact market fills, and the readout shows a `SMOOTH` tag while it is on. Zoom shows 10 bars up to the buffer size (60 on 1M, 90 on 10S, 180 on 1S), default 36, using the wheel, pinch, `−`/`+`/`100%` buttons or the `+`/`-` keys. Drag, horizontal scroll or the arrow keys pan into history, and `Live ⇥` or `End` returns to live. In follow mode the newest bar stays in the rightmost slot, 8px from the price scale. While panned, the view stays on the same bars as new ones arrive. The price range and volume scale come from the visible bars only. The **BG Price** watermark (`mexc_chart_bg_price`, default on) is drawn on the canvas after the gridlines and before the volume, candles, price line and crosshair. |
-| Liquidations | `hooks/useCrossExchangeLiquidations.ts`, `lib/liquidations.ts`, `lib/liquidationFeed.ts` | Binance `!forceOrder@arr`, Bybit `allLiquidation.*`, OKX `liquidation-orders`. Rolling 15-minute window plus a session tape. |
+| Liquidations | `hooks/useCrossExchangeLiquidations.ts`, `lib/liqSources.ts`, `lib/liquidations.ts`, `lib/liquidationFeed.ts` | 9 public sources: 8 forced-liquidation feeds plus BloFin taker flow (see below). Rolling 15-minute window plus a session tape. |
 | Bias | `lib/biasScore.ts`, `components/DirectionalBiasBar.tsx` | A 4-factor orderflow model scored from −50 to +50, with a regime label and a tug-of-war gauge (see below). |
 
 Where this deliberately differs from the original spec, following exchange documentation and live data:
@@ -146,7 +143,7 @@ Where this deliberately differs from the original spec, following exchange docum
 - **MEXC trade volume is in contracts.** For the 1S chart, turnover is computed as `p × v × contractSize`. The Min1 kline push sends volume as `q`, not `v`.
 - **OKX connects on `:443` first** and falls back to `:8443`, because many firewalls block `:8443`.
 - **One shared Binance connection.** The all-market stream is reused when you switch contracts and closes 1.5s after the drawer closes.
-- **Binance silence warning.** Binance blocks some regions, including the US (HTTP 451). There the socket still opens but sends nothing, so 120s of silence turns the BN dot red with an explanatory tooltip.
+- **Binance silence warning.** Binance blocks some regions, including the US (HTTP 451). There the socket still opens but sends nothing, so after 120s of silence the Binance row in Settings gets an explanatory tooltip.
 - **No sockets for unknown contracts.** A 404 contract never opens liquidation sockets, and its MEXC socket is closed as soon as the 404 arrives.
 
 ## 15M flow bias
@@ -168,6 +165,48 @@ The net score is the sum of the rounded factors. The regime is the first rule th
 - When the 15m turnover is zero, VWAP is treated as equal to the current price. The `max(Σamount, 1)` floor would otherwise make VWAP 0 and score an untraded market +15 bullish.
 - A perfectly flat 15m range gives CLV = 0. The raw formula gives −1.
 
+## Cross-exchange data sources
+
+The drawer streams forced liquidations for the open coin's base asset from 8 venues, plus BloFin public taker flow. No API keys are needed. AlphaX is omitted because it has no public futures WebSocket API.
+
+| Source | Endpoint | Channel | Side mapping | USD notional |
+| --- | --- | --- | --- | --- |
+| Binance | `wss://fstream.binance.com` | per-symbol `…@forceOrder` | order side: `SELL` = LONG LIQ | `ap × q` |
+| OKX | `wss://ws.okx.com` (`:443`, falls back to `:8443`) | `liquidation-orders` (SWAP) | order side: `sell` = LONG LIQ | linear `sz × bkPx × ctVal`; inverse `sz × ctVal` |
+| Bybit | `wss://stream.bybit.com` | `allLiquidation.{BASE}USDT` | **position** side: `Buy` = LONG LIQ | `p × v` |
+| Bitget | `wss://ws.bitget.com/v3/ws/public` | UTA `liquidation` (`usdt-futures`) | **position** side: `buy` = LONG LIQ | `amount` (already USDT) |
+| Gate.io | `wss://fx-ws.gateio.ws/v4/ws/usdt` | `futures.public_liquidates` | signed order size: `< 0` = LONG LIQ | `\|size\| × quanto_multiplier × price` |
+| Kraken | `wss://futures.kraken.com/ws/v1` | `trade` (`PF_{BASE}USD`, BTC = `XBT`), `type: "liquidation"` only | taker side: `sell` = LONG LIQ | `qty × price` |
+| HTX | `wss://api.hbdm.com/linear-swap-notification` (gzip) | `public.{BASE}-USDT.liquidation_orders` | order direction: `sell` = LONG LIQ | `trade_turnover` |
+| dYdX v4 | `wss://indexer.dydx.trade/v4/ws` | `v4_trades`, `LIQUIDATED` / `DELEVERAGED` only | order side: `SELL` = LONG LIQ | `size × price` |
+| BloFin (Flow) | `wss://openapi.blofin.com/ws/public` | `trades` | taker side: `sell` = SELL FLOW | `size × price × contractValue`, kept if ≥ $1,000 |
+
+Contract sizes come from each venue's public REST API, cached per session:
+- OKX `ctVal`.
+- Gate `quanto_multiplier`, from the full contract list. Gate answers an unknown contract with a 404 that has no CORS header, which a browser can't tell apart from a network failure, so the per-contract endpoint isn't used. The list is about 1.3MB, so it is reduced to a compact map and cached in `mexc_gate_multipliers_v1` for 24h. It is refetched once if a coin is missing and the cache is more than 1h old.
+- BloFin `contractValue`. If that list can't be loaded, BloFin falls back to 1, as specified.
+
+Heartbeats:
+- Bybit sends `op: ping`.
+- OKX, Bitget and BloFin send `"ping"`.
+- Gate sends `futures.ping` every 15s.
+- Kraken subscribes to its `heartbeat` feed.
+- HTX answers the server's `{"op":"ping"}` with `{"op":"pong"}`.
+
+**BloFin is taker flow, not liquidations.** BloFin's public WebSocket exposes trades, not forced liquidations. Its fills of $1,000 or more show in the tape as `SELL FLOW` / `BUY FLOW`, in a muted style. They are kept separate from liquidations and never enter the 15-minute LONG/SHORT totals, the chart liquidation bars, liquidation pings or the bias **LIQ** score.
+
+**Where the sources live.** The drawer's Liquidations header shows only a compact `Sources (n/9)` button, which opens the drawer cog at its **Data Sources** section. Both cogs show that section:
+- `All` / `None` buttons.
+- One switch per source, each with a live status dot: green connected, amber connecting, red error, muted idle or off.
+- The AlphaX footnote.
+
+The enabled set is stored in `mexc_feed_sources_v2` as a JSON array, and all 9 sources are on by default. Turning a source off closes its socket at once and hides its events everywhere. Turning it on reconnects it straight away.
+
+How each mapping was confirmed:
+- Bitget's position-side `side` and USDT `amount` are from its UTA docs.
+- HTX's `direction` and `trade_turnover` are from the USDT-swap docs.
+- Gate's sign was verified by matching a live `public_liquidates` push against the same fill in `GET /futures/usdt/liq_orders`, which lists both the position size and the opposite-signed `order_size`.
+
 ## Settings (⚙)
 
 All toggles live in a top-right cog: a 28px button that opens a 240px panel. Click outside to close it. **Escape closes the panel first**: it is caught in the capture phase, so it never also closes the drawer. A second Escape closes the drawer.
@@ -177,8 +216,9 @@ All toggles live in a top-right cog: a 28px button that opens a 240px panel. Cli
 | Theme (Dark / Light, `T`) | Theme (shared with the main page) |
 | Alert volume + `Test` | The same alert volume + `▼ Long` / `▲ Short` previews |
 | Leaderboard depth: Top 25 / 50 / All (`mx-limit`) | Chart liquidation overlay (`mexc_chart_liq_overlay`, default on) |
-| | Candle smoothing (`mexc_chart_smooth`, default on) |
+| Data Sources (shared with the drawer) | Candle smoothing (`mexc_chart_smooth`, default on) |
 | | Background price (`mexc_chart_bg_price`, default on) |
+| | Data Sources (shared with the main page) |
 
 The header keeps only the live filters (timeframe, 24h volume, search). The chart toolbar keeps only zoom and `1M | 10S | 1S`, which fits on one line at 375px.
 
@@ -199,7 +239,7 @@ The volume drives the Top 10 chime and the live liquidation pings. 0 plays nothi
 
 ### Chart liquidation overlay
 
-Liquidations from Binance, Bybit and OKX, both from the rolling 15-minute window and from this session, are summed per candle in the chart's own buckets: `floor(ts / 60000)` on 1M, `/ 10000` on 10S, `/ 1000` on 1S. They are drawn on the canvas:
+Forced liquidations from every enabled source (BloFin taker flow excluded), both from the rolling 15-minute window and from this session, are summed per candle in the chart's own buckets: `floor(ts / 60000)` on 1M, `/ 10000` on 10S, `/ 1000` on 1S. They are drawn on the canvas:
 
 - **Volume bars** use a neutral fill: `max(4, floor(slot × 0.74))` wide, never wider than the candle slot.
 - **Liquidation bars** are drawn on top of them and are thinner. A candle with only longs or only shorts gets one centred bar, `max(2, floor(volW × 0.32))` wide. A candle with both gets two bars side by side, each `max(2, floor(volW × 0.26))` wide with a 1px gap.
@@ -213,12 +253,7 @@ A legend pill appears in the chart corner, and the OHLCV readout adds `L-Liq` / 
 **HTTP headers** (`next.config.ts`, every route):
 - A strict CSP:
   - `default-src 'self'`.
-  - `connect-src` lists only the endpoints the browser actually uses:
-    - `wss://contract.mexc.com`
-    - `wss://fstream.binance.com`
-    - `wss://stream.bybit.com`
-    - `wss://ws.okx.com` (ports 443 and 8443)
-    - `https://www.okx.com`
+  - `connect-src` lists only the endpoints the browser actually uses: MEXC's WebSocket plus the 9 data sources' WebSocket hosts and 3 contract-metadata REST hosts (`www.okx.com`, `api.gateio.ws`, `openapi.blofin.com`).
   - `'unsafe-inline'` is allowed for scripts and styles, because Next streams inline bootstrap scripts.
   - `'unsafe-eval'` is allowed only under `next dev`.
   - `object-src 'none'` and `frame-ancestors 'none'`.

@@ -10,6 +10,16 @@ import { nextPingSlot, volumeGain } from "../lib/audio.ts";
 import { applyVolSort, nextVolSort } from "../lib/volSort.ts";
 import { LiqRollup } from "../lib/liquidations.ts";
 import { safeJsonParse } from "../lib/sanitize.ts";
+import {
+  parseBitgetLiquidation,
+  parseBlofinTrades,
+  parseDydxLiquidation,
+  parseGateLiquidation,
+  parseHtxLiquidation,
+  parseKrakenLiquidation,
+} from "../lib/liquidations.ts";
+import { SOURCE_IDS } from "../lib/liqSources.ts";
+import { parseFeedSources } from "../hooks/useAppSettings.ts";
 import { isContractSymbol } from "../lib/symbol.ts";
 import {
   anchorFor,
@@ -500,6 +510,7 @@ check("muted entries from ranks 11-15 stay silent after close (hysteresis intact
 const liq = (side: "LONG" | "SHORT", receivedAt: number): LiqEvent => ({
   id: `${side}${receivedAt}`,
   exchange: "BYB",
+  kind: "LIQUIDATION",
   side,
   instrument: "SOLUSDT",
   usd: 1000,
@@ -669,7 +680,7 @@ console.log("\n[8] Chart liquidation overlay: bucketing + geometry");
 
 const at = (hh: number, mm: number, ss: number) => Date.UTC(2026, 10, 24, hh, mm, ss);
 const ev = (id: string, side: "LONG" | "SHORT", usd: number, ts: number): LiqEvent => ({
-  id, exchange: "BN", side, instrument: "BTCUSDT", usd, price: 60_000, ts, receivedAt: ts,
+  id, exchange: "BN", kind: "LIQUIDATION", side, instrument: "BTCUSDT", usd, price: 60_000, ts, receivedAt: ts,
 });
 const liqSample = [
   ev("a", "LONG", 1000, at(13, 56, 12)),
@@ -779,13 +790,51 @@ check("LiqRollup: exact totals + VWAP, prunes by window", () => {
   const T = Date.now();
   const r = new LiqRollup();
   const mk = (side: "LONG" | "SHORT", usd: number, price: number, ts: number): LiqEvent =>
-    ({ id: String(Math.random()), exchange: "BYB", side, instrument: "BTCUSDT", usd, price, ts, receivedAt: ts });
+    ({ id: String(Math.random()), exchange: "BYB", kind: "LIQUIDATION", side, instrument: "BTCUSDT", usd, price, ts, receivedAt: ts });
   r.add(mk("LONG", 100, 10, T - 1000));
   r.add(mk("SHORT", 300, 20, T));
   r.add(mk("LONG", 50, 10, T - 20 * 60_000));
   assert.deepEqual(r.totals(T - 15 * 60_000), { longUsd: 100, shortUsd: 300, count: 2, vwap: (10 * 100 + 20 * 300) / 400 });
   r.prune(T - 15 * 60_000);
   assert.equal(r.size, 2);
+});
+
+console.log("\n[11] Cross-exchange sources (9)");
+check("side conventions: Bitget position side, Gate signed order size, Kraken taker, HTX order direction, dYdX order side", () => {
+  const T = Date.now();
+  assert.equal(parseBitgetLiquidation(`{"arg":{"topic":"liquidation"},"data":[{"symbol":"BTCUSDT","side":"buy","price":"60000","amount":"500","ts":"${T}"}]}`, "BTC")[0].side, "LONG");
+  const g = parseGateLiquidation(`{"channel":"futures.public_liquidates","event":"update","result":[{"contract":"BTC_USDT","price":"60000","time":${T},"size":-2},{"contract":"BTC_USDT","price":"60000","time":${T},"size":3}]}`, "BTC", 0.0001);
+  assert.deepEqual(g.map((e) => [e.side, e.usd]), [["LONG", 12], ["SHORT", 18]]);
+  assert.equal(parseKrakenLiquidation(`{"feed":"trade","product_id":"PF_XBTUSD","type":"liquidation","side":"sell","qty":1,"price":60000,"time":${T},"uid":"k"}`, "BTC")[0].side, "LONG");
+  assert.equal(parseHtxLiquidation(`{"op":"notify","topic":"public.BTC-USDT.liquidation_orders","data":[{"contract_code":"BTC-USDT","direction":"buy","price":60000,"trade_turnover":600,"created_at":${T}}]}`, "BTC")[0].side, "SHORT");
+});
+check("dYdX keeps only LIQUIDATED/DELEVERAGED; BloFin flow = size x price x contractValue >= $1000, TAKER_FLOW", () => {
+  const iso = new Date().toISOString();
+  const d = parseDydxLiquidation(JSON.stringify({ type: "channel_data", channel: "v4_trades", id: "BTC-USD", contents: { trades: [
+    { id: "1", side: "SELL", size: "0.1", price: "60000", type: "LIQUIDATED", createdAt: iso },
+    { id: "2", side: "BUY", size: "0.1", price: "60000", type: "DELEVERAGED", createdAt: iso },
+    { id: "3", side: "BUY", size: "5", price: "60000", type: "LIMIT", createdAt: iso },
+  ] } }), "BTC");
+  assert.deepEqual(d.map((e) => e.side), ["LONG", "SHORT"]);
+  const b = parseBlofinTrades(`{"arg":{"channel":"trades","instId":"BTC-USDT"},"data":[{"instId":"BTC-USDT","tradeId":"a","price":"60000","size":"20","side":"sell","ts":"${Date.now()}"},{"instId":"BTC-USDT","tradeId":"b","price":"60000","size":"1","side":"buy","ts":"${Date.now()}"}]}`, "BTC", 0.001);
+  assert.equal(b.length, 1);
+  assert.equal(b[0].usd, 1200);
+  assert.equal(b[0].kind, "TAKER_FLOW");
+});
+check("taker flow never reaches liquidation totals, chart bars or pings", () => {
+  const flow = parseBlofinTrades(`{"arg":{"channel":"trades","instId":"BTC-USDT"},"data":[{"instId":"BTC-USDT","tradeId":"f","price":"60000","size":"100","side":"sell","ts":"${Date.now()}"}]}`, "BTC", 0.001);
+  const r = new LiqRollup();
+  r.add(flow[0]);
+  assert.equal(r.totals(0).count, 0);
+  assert.equal(bucketLiquidations(flow, 60_000).size, 0);
+  assert.deepEqual(selectLivePings(flow, 1, true), []);
+});
+check("mexc_feed_sources_v2: all 9 ON by default, [] = none, junk sanitized", () => {
+  assert.deepEqual(parseFeedSources(null), [...SOURCE_IDS]);
+  assert.equal(SOURCE_IDS.length, 9);
+  assert.deepEqual(parseFeedSources("[]"), []);
+  assert.deepEqual(parseFeedSources('["blofin","x","dydx"]'), ["dydx", "blofin"]);
+  assert.deepEqual(parseFeedSources("{bad"), [...SOURCE_IDS]);
 });
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

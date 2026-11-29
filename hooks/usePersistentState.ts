@@ -29,6 +29,16 @@ export function usePersistentState<T extends string>(
   initial: T,
   allowed: readonly T[],
 ): [T, (v: T) => void] {
+  const [raw, set] = usePersistentRaw(key);
+  const value = raw !== null && (allowed as readonly string[]).includes(raw) ? (raw as T) : initial;
+  return [value, set as (v: T) => void];
+}
+
+/**
+ * The raw stored string (null when absent, blocked, or during SSR / the first client render),
+ * kept in sync across tabs. Callers must validate it: it is untrusted input.
+ */
+export function usePersistentRaw(key: string): [string | null, (v: string) => void] {
   const subscribe = useCallback(
     (fn: () => void) => {
       let set = listeners.get(key);
@@ -51,10 +61,8 @@ export function usePersistentState<T extends string>(
     () => read(key),
     () => null,
   );
-  const value = raw !== null && (allowed as readonly string[]).includes(raw) ? (raw as T) : initial;
-
   const set = useCallback(
-    (v: T) => {
+    (v: string) => {
       memory.set(key, v);
       try {
         window.localStorage.setItem(key, v);
@@ -66,5 +74,5 @@ export function usePersistentState<T extends string>(
     [key],
   );
 
-  return [value, set];
+  return [raw, set];
 }

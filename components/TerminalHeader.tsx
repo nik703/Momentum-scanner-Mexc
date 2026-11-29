@@ -3,7 +3,7 @@
 import { TIMEFRAMES, type Timeframe } from "@/lib/types";
 import { ContractLookup } from "./ContractLookup";
 import { ROW_LIMITS, THEMES, type RowLimit, type Theme } from "@/hooks/useAppSettings";
-import { SettingsAction, SettingsDivider, SettingsPopover, SettingsRow, VolumeControl } from "./SettingsPopover";
+import { DataSourcesSection, SettingsAction, SettingsDivider, SettingsPopover, SettingsRow, VolumeControl } from "./SettingsPopover";
 import { Kbd, SegmentedControl } from "./ui/primitives";
 
 export const MIN_VOLUMES = ["0", "1000000", "5000000", "25000000"] as const;
@@ -94,7 +94,7 @@ export function TerminalHeader(p: Props) {
         </div>
 
         <div className="ml-auto flex shrink-0 items-center">
-          {/* Theme, Top 10 ping and leaderboard depth live in the cog; live filters stay in the bar. */}
+          {/* Theme, alert volume, depth and the drawer's data sources live in the cog; live filters stay in the bar. */}
           <SettingsPopover label="Scanner settings" testId="main-settings">
             <SettingsRow label="Theme" hint="Shortcut: T">
               <SegmentedControl
@@ -117,6 +117,8 @@ export function TerminalHeader(p: Props) {
             <SettingsRow label="Depth">
               <SegmentedControl label="Leaderboard depth" value={p.limit} onChange={p.onLimit} options={LIMIT_OPTS} compact />
             </SettingsRow>
+            <SettingsDivider />
+            <DataSourcesSection testIdPrefix="main-src" />
           </SettingsPopover>
         </div>
       </header>

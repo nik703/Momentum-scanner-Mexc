@@ -1,6 +1,9 @@
 "use client";
 
-import { usePersistentState } from "./usePersistentState";
+import { useCallback, useMemo } from "react";
+import { isSourceId, SOURCE_IDS, type SourceId } from "@/lib/liqSources";
+import { safeJsonParse } from "@/lib/sanitize";
+import { usePersistentRaw, usePersistentState } from "./usePersistentState";
 
 /**
  * Every user-facing toggle, persisted in localStorage. They are shared stores, so the main-page
@@ -94,3 +97,40 @@ export const useLiqOverlaySetting = () => useBoolSetting("mexc_chart_liq_overlay
 export const useSmoothSetting = () => useBoolSetting("mexc_chart_smooth", true);
 /** Large background price watermark behind the candles. Default ON. */
 export const useBgPriceSetting = () => useBoolSetting("mexc_chart_bg_price", true);
+
+/* ------------------------------------------------------------------ */
+/* Cross-exchange data sources                                         */
+/* ------------------------------------------------------------------ */
+
+export const FEED_SOURCES_KEY = "mexc_feed_sources_v2";
+const MAX_SOURCES_RAW = 512;
+
+/**
+ * Enabled source ids from the stored JSON array. Missing, corrupt or wrong-typed storage -> all 9
+ * ON (the default). Unknown ids are dropped, order is canonical, an explicit [] means "None".
+ */
+export function parseFeedSources(raw: string | null): SourceId[] {
+  if (raw === null || raw.length > MAX_SOURCES_RAW) return [...SOURCE_IDS];
+  const v = safeJsonParse(raw, MAX_SOURCES_RAW);
+  if (!Array.isArray(v)) return [...SOURCE_IDS];
+  const set = new Set(v.filter(isSourceId));
+  return SOURCE_IDS.filter((id) => set.has(id));
+}
+
+/** Shared by both Settings cogs and the drawer's feed: toggling anywhere applies everywhere. */
+export function useFeedSources() {
+  const [raw, setRaw] = usePersistentRaw(FEED_SOURCES_KEY);
+  const enabled = useMemo(() => parseFeedSources(raw), [raw]);
+  const write = useCallback((ids: readonly SourceId[]) => setRaw(JSON.stringify(SOURCE_IDS.filter((id) => ids.includes(id)))), [setRaw]);
+  const toggle = useCallback(
+    (id: SourceId, on: boolean) => write(on ? [...enabled, id] : enabled.filter((x) => x !== id)),
+    [enabled, write],
+  );
+  return {
+    enabled,
+    isOn: (id: SourceId) => enabled.includes(id),
+    toggle,
+    setAll: () => write(SOURCE_IDS),
+    setNone: () => write([]),
+  };
+}

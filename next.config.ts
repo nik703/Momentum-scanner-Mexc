@@ -4,8 +4,8 @@ const isDev = process.env.NODE_ENV === "development";
 
 /**
  * Every origin the BROWSER talks to. REST calls to MEXC go through our own /api routes ('self');
- * the browser only opens WebSockets to the exchanges, plus OKX's public instruments REST endpoint
- * (contract values for USD conversion). OKX is listed with and without :8443 because the client
+ * the browser only opens WebSockets to the exchanges, plus three public contract-metadata REST
+ * endpoints (OKX ctVal, Gate quanto_multiplier, BloFin contractValue) for USD conversion. OKX is listed with and without :8443 because the client
  * tries :443 first and falls back to the documented :8443 endpoint.
  */
 const CONNECT_SRC = [
@@ -16,6 +16,14 @@ const CONNECT_SRC = [
   "https://www.okx.com",
   "wss://ws.okx.com",
   "wss://ws.okx.com:8443",
+  "wss://ws.bitget.com",
+  "wss://fx-ws.gateio.ws",
+  "https://api.gateio.ws", // Gate contract multiplier (quanto_multiplier)
+  "wss://futures.kraken.com",
+  "wss://api.hbdm.com", // HTX
+  "wss://indexer.dydx.trade",
+  "https://openapi.blofin.com", // BloFin contractValue
+  "wss://openapi.blofin.com",
   // next dev's hot-reload socket.
   ...(isDev ? ["ws://localhost:*", "ws://127.0.0.1:*"] : []),
 ];

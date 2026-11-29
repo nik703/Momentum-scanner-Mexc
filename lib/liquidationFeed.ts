@@ -1,37 +1,23 @@
-import {
-  EXCHANGES,
-  parseBinanceForceOrder,
-  parseBybitLiquidation,
-  parseOkxInstruments,
-  parseOkxLiquidation,
-  LiqRollup,
-  WINDOW_15M_MS,
-  type Exchange,
-  type LiqEvent,
-  type LiqTotals,
-  type OkxCtValMap,
-} from "./liquidations.ts";
-import { ReconnectingSocket, type SocketStatus } from "./reconnectingSocket.ts";
+import { EXCHANGES, LiqRollup, WINDOW_15M_MS, type LiqEvent, type LiqTotals } from "./liquidations.ts";
+import { SOURCE_BY_CODE, SOURCE_BY_ID, SOURCE_IDS, planFor, type SourceId } from "./liqSources.ts";
+import { ReconnectingSocket } from "./reconnectingSocket.ts";
+import { sourceStatusStore, type SourceStatus } from "./sourceStatus.ts";
 
-const BINANCE_STREAM_BASE = "wss://fstream.binance.com/stream?streams=";
-const BYBIT_WS = "wss://stream.bybit.com/v5/public/linear";
-// OKX serves the same public API on :443 and :8443. :443 goes first because corporate and
-// mobile firewalls often block :8443. Reconnects rotate to the documented :8443 endpoint.
-const OKX_WS = ["wss://ws.okx.com/ws/v5/public", "wss://ws.okx.com:8443/ws/v5/public"] as const;
-const OKX_INSTRUMENT = "https://www.okx.com/api/v5/public/instruments?instType=SWAP&instId=";
+export { binanceStreams, binanceUrl, bybitTopic, loadOkxCtVals, okxInstIds } from "./liqSources.ts";
 
 const TAPE_MAX = 200;
+/** BloFin taker-flow rows kept for the tape (separate, so flow can never crowd out liquidations). */
+const FLOW_TAPE_MAX = 100;
 /**
- * Hard cap on the trailing-15m event list drawn by the chart overlay, so a liquidation flood can't
- * grow memory or per-frame work without bound. Totals come from LiqRollup and stay exact past it.
+ * Hard cap on the trailing-15m forced-liquidation list drawn by the chart overlay, so a flood can't
+ * grow memory or per-frame work without bound. Totals come from per-source LiqRollups and stay exact.
  */
 export const MAX_LIQUIDATIONS = 500;
 /** Dedupe ids remembered (bounded). */
 const SEEN_MAX = 5_000;
 /**
  * Binance answers restricted regions (e.g. the US) with HTTP 451 on REST, while its WebSocket
- * still opens and then sends nothing. A per-symbol stream can also be quiet for a long time
- * legitimately, so a long silence only adds an explanatory note. It is not shown as an error.
+ * still opens and then sends nothing. A long silence only adds an explanatory note.
  */
 const BN_SILENCE_MS = 120_000;
 const FLUSH_MS = 250;
@@ -39,14 +25,16 @@ const PRUNE_MS = 1_000;
 
 export interface LiquidationSnapshot {
   base: string;
-  status: Record<Exchange, SocketStatus>;
-  /** Optional per-exchange explanation (shown as a tooltip), e.g. a suspected region block. */
-  notes: Partial<Record<Exchange, string>>;
-  /** Live session tape, newest first. */
+  /** Sources currently switched on. */
+  enabled: readonly SourceId[];
+  status: Readonly<Record<SourceId, SourceStatus>>;
+  /** Optional per-source explanation, e.g. "Not listed on Gate.io". */
+  notes: Readonly<Partial<Record<SourceId, string>>>;
+  /** Live tape of ENABLED sources (forced liquidations + BloFin taker flow), newest first. */
   tape: readonly LiqEvent[];
-  /** Rolling trailing-15-minute totals. */
+  /** Trailing-15-minute FORCED-liquidation totals of enabled sources (taker flow excluded). */
   window15m: LiqTotals;
-  /** Rolling trailing-15-minute events, oldest first (chart overlay). */
+  /** Trailing-15-minute forced liquidations of enabled sources, oldest first (chart overlay). */
   windowEvents: readonly LiqEvent[];
   /** Trailing-15m USD of SHORT liquidations (forced buys, bullish squeeze pressure). */
   shortLiqUsd15m: number;
@@ -54,95 +42,55 @@ export interface LiquidationSnapshot {
   longLiqUsd15m: number;
   /** USD-weighted average fill/bankruptcy price of trailing-15m liquidations; 0 when none. */
   liqVwap15m: number;
-  /** Totals since the drawer opened. */
+  /** Forced-liquidation totals since the drawer opened (enabled sources). */
   session: LiqTotals;
+  /** Taker-flow rows seen this session (enabled sources). */
+  flowCount: number;
 }
 
-/* ------------------------------------------------------------------ */
-/* Per-coin subscriptions (no market-wide streams)                     */
-/* ------------------------------------------------------------------ */
+interface Conn {
+  socket: ReconnectingSocket | null;
+  retry: ReturnType<typeof setTimeout> | null;
+  /** Bumped on every disconnect, so a late async plan for an old connection is discarded. */
+  gen: number;
+}
+
+const ALL_IDLE = (): Record<SourceId, SourceStatus> =>
+  Object.fromEntries(SOURCE_IDS.map((id) => [id, "idle"])) as Record<SourceId, SourceStatus>;
 
 /**
- * Binance USDⓈ-M per-symbol liquidation streams for one base asset, as one combined socket:
- * {base}USDT, {base}USDC and the 1000/1000000 size-prefixed listings Binance uses for cheap coins
- * (e.g. 1000PEPEUSDT). Unknown streams are simply silent.
- */
-export function binanceStreams(base: string): string[] {
-  const b = base.toLowerCase();
-  return [`${b}usdt`, `${b}usdc`, `1000${b}usdt`, `1000000${b}usdt`].map((s) => `${s}@forceOrder`);
-}
-
-export function binanceUrl(base: string): string {
-  return BINANCE_STREAM_BASE + binanceStreams(base).join("/");
-}
-
-/** Bybit: exactly one topic for the asset. */
-export function bybitTopic(base: string): string {
-  return `allLiquidation.${base}USDT`;
-}
-
-/** OKX instIds for one asset: linear (USDT) and inverse (USD) perpetuals. */
-export function okxInstIds(base: string): string[] {
-  return [`${base}-USDT-SWAP`, `${base}-USD-SWAP`];
-}
-
-/* OKX ctVal: fetched per asset (only that coin's instruments), cached for the session. */
-const okxCtValCache = new Map<string, Promise<OkxCtValMap>>();
-
-/**
- * ctVal for one asset's OKX swaps. Instruments that don't exist (code 51001) are skipped. A
- * network failure rejects, and the next call retries. Resolves to an empty map when OKX doesn't
- * list the coin.
- */
-export function loadOkxCtVals(base: string): Promise<OkxCtValMap> {
-  let p = okxCtValCache.get(base);
-  if (!p) {
-    p = Promise.all(
-      okxInstIds(base).map(async (id) => {
-        const r = await fetch(OKX_INSTRUMENT + encodeURIComponent(id), { signal: AbortSignal.timeout(15_000) });
-        if (!r.ok) throw new Error(`OKX instruments HTTP ${r.status}`);
-        return parseOkxInstruments(await r.json());
-      }),
-    )
-      .then((maps) => {
-        const merged = new Map<string, OkxCtValMap extends ReadonlyMap<string, infer V> ? V : never>();
-        for (const m of maps) for (const [k, v] of m) merged.set(k, v);
-        return merged as OkxCtValMap;
-      })
-      .catch((e: unknown) => {
-        okxCtValCache.delete(base); // allow a later retry
-        throw e;
-      });
-    okxCtValCache.set(base, p);
-  }
-  return p;
-}
-
-/**
- * Aggregates forced liquidations for one base asset from Binance, Bybit and OKX
- * (public streams, no API keys). Keeps a rolling 15-minute window and a session tape.
- * start() and stop() can be called repeatedly.
+ * Aggregates forced liquidations for one base asset from up to 8 venues, plus BloFin public taker
+ * flow. Each source connects or disconnects on its own as it is toggled in Settings (setEnabled).
+ * A disabled source's socket is closed and its events are hidden from every output. Forced
+ * liquidations and taker flow are stored apart: only liquidations reach the rolling totals, the
+ * chart overlay and the bias score. start() and stop() can be called repeatedly.
  */
 export class LiquidationFeed {
   private listeners = new Set<() => void>();
   private eventListeners = new Set<(events: readonly LiqEvent[]) => void>();
-  private sockets: ReconnectingSocket[] = [];
-  private window: LiqEvent[] = []; // trailing 15m, oldest first, capped at MAX_LIQUIDATIONS
-  private rollup = new LiqRollup(); // exact trailing-15m totals in bounded memory
-  private tape: LiqEvent[] = []; // newest first, capped
+  private enabled: Set<SourceId>;
+  private conns = new Map<SourceId, Conn>();
+  private window: LiqEvent[] = []; // forced liquidations, trailing 15m, oldest first, capped
+  private tape: LiqEvent[] = []; // forced liquidations, newest first, capped
+  private flowTape: LiqEvent[] = []; // taker flow, newest first, capped
+  private rollups = new Map<SourceId, LiqRollup>();
+  private sessions = new Map<SourceId, LiqTotals>();
+  private flowCounts = new Map<SourceId, number>();
   private seen = new Set<string>();
-  private session: LiqTotals = { longUsd: 0, shortUsd: 0, count: 0 };
-  private status: Record<Exchange, SocketStatus> = { BN: "connecting", BYB: "connecting", OKX: "connecting" };
-  private notes: Partial<Record<Exchange, string>> = {};
+  private status: Record<SourceId, SourceStatus> = ALL_IDLE();
+  private notes: Partial<Record<SourceId, string>> = {};
   private bnOpenedAt: number | null = null;
   private bnFrames = 0;
   private timers: Array<ReturnType<typeof setInterval>> = [];
-  private okxRetry: ReturnType<typeof setTimeout> | null = null;
   private dirty = false;
   private running = false;
   private snap: LiquidationSnapshot;
 
-  constructor(readonly base: string) {
+  constructor(
+    readonly base: string,
+    enabled: Iterable<SourceId> = SOURCE_IDS,
+  ) {
+    this.enabled = new Set(enabled);
     this.snap = this.build();
   }
 
@@ -156,7 +104,7 @@ export class LiquidationFeed {
   getSnapshot = (): LiquidationSnapshot => this.snap;
 
   /**
-   * Called synchronously with each batch of NEW (deduplicated) events as they arrive, without
+   * Called synchronously with each batch of NEW (deduplicated) events from enabled sources, without
    * waiting for the 250ms snapshot flush. Audio pings use this so they stay low-latency.
    */
   onEvents = (fn: (events: readonly LiqEvent[]) => void) => {
@@ -169,39 +117,7 @@ export class LiquidationFeed {
   start(): void {
     if (this.running || !this.base) return;
     this.running = true;
-    const base = this.base;
-
-    this.sockets.push(
-      new ReconnectingSocket({
-        urls: [binanceUrl(base)],
-        staleMs: 30 * 60_000, // per-symbol streams can be quiet for long; Binance pings at the protocol level
-        onOpen: () => {},
-        onMessage: (d) => {
-          this.bnFrames++;
-          if (this.notes.BN) this.notes = {};
-          this.add(parseBinanceForceOrder(d, base));
-        },
-        onStatus: (s) => {
-          this.bnOpenedAt = s === "open" ? Date.now() : null;
-          this.setStatus("BN", s);
-        },
-      }),
-      new ReconnectingSocket({
-        urls: [BYBIT_WS],
-        heartbeat: { ms: 20_000, payload: JSON.stringify({ op: "ping" }) },
-        onOpen: (send) => send(JSON.stringify({ op: "subscribe", args: [bybitTopic(base)] })),
-        onMessage: (d) => {
-          if (d.includes('"op":"subscribe"') && d.includes('"success":false')) {
-            this.notes = { ...this.notes, BYB: `No Bybit perpetual ${base}USDT` };
-            this.dirty = true;
-          }
-          this.add(parseBybitLiquidation(d, base));
-        },
-        onStatus: (s) => this.setStatus("BYB", s),
-      }),
-    );
-    this.connectOkx(0);
-
+    for (const id of SOURCE_IDS) if (this.enabled.has(id)) this.connect(id);
     this.timers.push(
       setInterval(() => this.flush(), FLUSH_MS),
       setInterval(() => {
@@ -209,62 +125,151 @@ export class LiquidationFeed {
         this.checkBinanceSilence();
       }, PRUNE_MS),
     );
+    this.publishStatus();
   }
 
   stop(): void {
     if (!this.running) return;
     this.running = false;
-    for (const s of this.sockets) s.close();
-    this.sockets = [];
+    for (const id of SOURCE_IDS) this.disconnect(id);
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
-    if (this.okxRetry) clearTimeout(this.okxRetry);
-    this.okxRetry = null;
+    sourceStatusStore.reset();
   }
 
-  private connectOkx(attempt: number) {
-    loadOkxCtVals(this.base)
-      .then((ctVals) => {
-        if (!this.running) return;
-        const base = this.base;
-        if (ctVals.size === 0) {
-          // OKX doesn't list this asset: open no socket at all.
-          this.notes = { ...this.notes, OKX: `Not listed on OKX (${base}-USDT/USD-SWAP)` };
-          this.setStatus("OKX", "closed");
+  /** Applies the Settings toggles: disabled sources close immediately, newly enabled ones connect. */
+  setEnabled(ids: Iterable<SourceId>): void {
+    const next = new Set(ids);
+    const changed = next.size !== this.enabled.size || [...next].some((id) => !this.enabled.has(id));
+    if (!changed) return;
+    this.enabled = next;
+    if (this.running) {
+      for (const id of SOURCE_IDS) {
+        const on = next.has(id);
+        const conn = this.conns.get(id);
+        if (on && !conn) this.connect(id);
+        if (!on && conn) this.disconnect(id);
+      }
+    }
+    this.dirty = true;
+    this.flush();
+  }
+
+  /** Sizes of every rolling buffer (diagnostics and the flood test). */
+  bufferSizes() {
+    let buckets = 0;
+    for (const r of this.rollups.values()) buckets += r.size;
+    return { window: this.window.length, tape: this.tape.length, flowTape: this.flowTape.length, seen: this.seen.size, buckets };
+  }
+
+  /* ---------------------------------------------------------------- */
+
+  private connect(id: SourceId) {
+    const conn: Conn = { socket: null, retry: null, gen: (this.conns.get(id)?.gen ?? 0) + 1 };
+    this.conns.set(id, conn);
+    this.setStatus(id, "connecting");
+    this.openPlan(id, conn, 0);
+  }
+
+  private openPlan(id: SourceId, conn: Conn, attempt: number) {
+    const gen = conn.gen;
+    const alive = () => this.running && this.conns.get(id) === conn && conn.gen === gen;
+    planFor(id, this.base)
+      .then((r) => {
+        if (!alive()) return;
+        if ("unlisted" in r) {
+          // The venue doesn't list this asset: open no socket at all.
+          this.setNote(id, r.unlisted);
+          this.setStatus(id, "closed");
           return;
         }
-        this.sockets.push(
-          new ReconnectingSocket({
-            urls: OKX_WS,
-            heartbeat: { ms: 20_000, payload: "ping" },
-            onOpen: (send) => send(JSON.stringify({ op: "subscribe", args: [{ channel: "liquidation-orders", instType: "SWAP" }] })),
-            onMessage: (d) => {
-              if (d !== "pong") this.add(parseOkxLiquidation(d, base, ctVals));
-            },
-            onStatus: (s) => this.setStatus("OKX", s),
-          }),
-        );
+        const plan = r.plan;
+        conn.socket = new ReconnectingSocket({
+          urls: plan.urls,
+          heartbeat: plan.heartbeat,
+          staleMs: plan.staleMs,
+          binary: plan.binary,
+          onOpen: (send) => {
+            for (const f of plan.subscribe) send(f);
+          },
+          onMessage: (d, send) => {
+            if (!alive()) return;
+            if (id === "binance") {
+              this.bnFrames++;
+              if (this.notes.binance) this.setNote("binance", undefined);
+            }
+            if (plan.control?.(d, send)) return;
+            const note = plan.rejectNote?.(d);
+            if (note) {
+              // The venue rejected the subscription (coin not listed): stop streaming from it, but keep
+              // the source enabled so a later coin or toggle reconnects normally.
+              this.setNote(id, note);
+              const sock = conn.socket;
+              conn.socket = null;
+              sock?.close();
+              this.setStatus(id, "closed");
+              return;
+            }
+            this.add(plan.parse(d));
+          },
+          onStatus: (s) => {
+            if (!alive()) return;
+            if (id === "binance") this.bnOpenedAt = s === "open" ? Date.now() : null;
+            this.setStatus(id, s);
+          },
+        });
       })
       .catch(() => {
-        if (!this.running) return;
-        // Without ctVal there is no accurate USD conversion, so don't stream. Retry the metadata load instead.
-        this.setStatus("OKX", "error");
-        this.okxRetry = setTimeout(() => this.connectOkx(attempt + 1), Math.min(60_000, 5_000 * 2 ** attempt));
+        if (!alive()) return;
+        // Metadata (contract size) unavailable: without it there's no accurate USD, so don't stream.
+        this.setStatus(id, "error");
+        this.setNote(id, `${SOURCE_BY_ID[id].label}: contract metadata unavailable, retrying`);
+        conn.retry = setTimeout(() => this.openPlan(id, conn, attempt + 1), Math.min(60_000, 5_000 * 2 ** attempt));
       });
   }
 
-  private checkBinanceSilence() {
-    if (this.bnFrames > 0 || this.bnOpenedAt === null || this.notes.BN) return;
-    if (Date.now() - this.bnOpenedAt < BN_SILENCE_MS) return;
-    this.notes = { ...this.notes, BN: "No Binance liquidations yet (quiet market, or region-restricted: HTTP 451)" };
+  private disconnect(id: SourceId) {
+    const conn = this.conns.get(id);
+    if (!conn) return;
+    conn.gen++;
+    conn.socket?.close();
+    if (conn.retry) clearTimeout(conn.retry);
+    this.conns.delete(id);
+    if (id === "binance") {
+      this.bnOpenedAt = null;
+      this.bnFrames = 0;
+    }
+    this.setNote(id, undefined);
+    this.status = { ...this.status, [id]: "idle" };
     this.dirty = true;
+    this.publishStatus();
   }
 
-  private setStatus(ex: Exchange, s: SocketStatus) {
-    if (!this.running && s !== "closed") return;
-    if (this.status[ex] === s) return;
-    this.status = { ...this.status, [ex]: s };
+  private checkBinanceSilence() {
+    if (!this.enabled.has("binance") || this.bnFrames > 0 || this.bnOpenedAt === null || this.notes.binance) return;
+    if (Date.now() - this.bnOpenedAt < BN_SILENCE_MS) return;
+    this.setNote("binance", "No Binance liquidations yet (quiet market, or region-restricted: HTTP 451)");
+  }
+
+  private setNote(id: SourceId, note: string | undefined) {
+    if (this.notes[id] === note) return;
+    const next = { ...this.notes };
+    if (note === undefined) delete next[id];
+    else next[id] = note;
+    this.notes = next;
     this.dirty = true;
+    this.publishStatus();
+  }
+
+  private setStatus(id: SourceId, s: SourceStatus) {
+    if (!this.running || this.status[id] === s) return;
+    this.status = { ...this.status, [id]: s };
+    this.dirty = true;
+    this.publishStatus();
+  }
+
+  private publishStatus() {
+    if (this.running) sourceStatusStore.publish({ active: true, status: this.status, notes: this.notes });
   }
 
   private add(events: LiqEvent[]) {
@@ -272,21 +277,32 @@ export class LiquidationFeed {
     const cutoff = Date.now() - WINDOW_15M_MS;
     const fresh: LiqEvent[] = [];
     for (const e of events) {
-      if (this.seen.has(e.id)) continue;
+      const src = SOURCE_BY_CODE[e.exchange];
+      if (!src || !this.enabled.has(src.id) || this.seen.has(e.id)) continue;
       this.seen.add(e.id);
       fresh.push(e);
-      this.session.count++;
-      if (e.side === "LONG") this.session.longUsd += e.usd;
-      else this.session.shortUsd += e.usd;
+      if (e.kind === "TAKER_FLOW") {
+        this.flowCounts.set(src.id, (this.flowCounts.get(src.id) ?? 0) + 1);
+        this.flowTape.unshift(e);
+        if (this.flowTape.length > FLOW_TAPE_MAX) this.flowTape.pop();
+        continue; // never enters liquidation totals, overlay bars or the bias score
+      }
+      const sess = this.sessions.get(src.id) ?? { longUsd: 0, shortUsd: 0, count: 0 };
+      sess.count++;
+      if (e.side === "LONG") sess.longUsd += e.usd;
+      else sess.shortUsd += e.usd;
+      this.sessions.set(src.id, sess);
       this.tape.unshift(e);
       if (this.tape.length > TAPE_MAX) this.tape.pop();
       if (e.ts >= cutoff) {
         insertByTs(this.window, e);
         if (this.window.length > MAX_LIQUIDATIONS) this.window.shift(); // keep the newest; bounds insert cost too
-        this.rollup.add(e);
+        let r = this.rollups.get(src.id);
+        if (!r) this.rollups.set(src.id, (r = new LiqRollup()));
+        r.add(e);
       }
     }
-    if (this.seen.size > SEEN_MAX) this.seen = new Set([...this.tape, ...this.window].map((e) => e.id));
+    if (this.seen.size > SEEN_MAX) this.seen = new Set([...this.tape, ...this.window, ...this.flowTape].map((e) => e.id));
     if (fresh.length === 0) return;
     this.dirty = true;
     for (const fn of this.eventListeners) {
@@ -304,29 +320,58 @@ export class LiquidationFeed {
     let i = 0;
     while (i < this.window.length && this.window[i].ts < cutoff) i++;
     if (i > 0) this.window.splice(0, i);
-    const rolled = this.rollup.prune(cutoff);
+    let rolled = false;
+    for (const r of this.rollups.values()) if (r.prune(cutoff)) rolled = true;
     return i > 0 || rolled;
-  }
-
-  /** Sizes of every rolling buffer (diagnostics and the flood test). */
-  bufferSizes() {
-    return { window: this.window.length, tape: this.tape.length, seen: this.seen.size, buckets: this.rollup.size };
   }
 
   private build(): LiquidationSnapshot {
     const cutoff = Date.now() - WINDOW_15M_MS;
-    const { vwap, ...totals } = this.rollup.totals(cutoff);
+    const on = (e: LiqEvent) => {
+      const src = SOURCE_BY_CODE[e.exchange];
+      return !!src && this.enabled.has(src.id);
+    };
+    let longUsd = 0;
+    let shortUsd = 0;
+    let count = 0;
+    let pv = 0;
+    const session: LiqTotals = { longUsd: 0, shortUsd: 0, count: 0 };
+    let flowCount = 0;
+    for (const id of this.enabled) {
+      const r = this.rollups.get(id);
+      if (r) {
+        const t = r.totals(cutoff);
+        longUsd += t.longUsd;
+        shortUsd += t.shortUsd;
+        count += t.count;
+        pv += t.vwap * (t.longUsd + t.shortUsd);
+      }
+      const s = this.sessions.get(id);
+      if (s) {
+        session.longUsd += s.longUsd;
+        session.shortUsd += s.shortUsd;
+        session.count += s.count;
+      }
+      flowCount += this.flowCounts.get(id) ?? 0;
+    }
+    const usd = longUsd + shortUsd;
+    const liqTape = this.tape.filter(on);
+    const flow = this.flowTape.filter(on);
+    // Merge the two newest-first lists by time.
+    const tape = flow.length ? [...liqTape, ...flow].sort((a, b) => b.ts - a.ts).slice(0, TAPE_MAX) : liqTape;
     return {
-      shortLiqUsd15m: totals.shortUsd,
-      longLiqUsd15m: totals.longUsd,
-      liqVwap15m: vwap,
       base: this.base,
+      enabled: SOURCE_IDS.filter((id) => this.enabled.has(id)),
       status: this.status,
       notes: this.notes,
-      tape: this.tape.slice(),
-      window15m: totals,
-      windowEvents: this.window.slice(),
-      session: { ...this.session },
+      tape,
+      window15m: { longUsd, shortUsd, count },
+      windowEvents: this.window.filter(on),
+      shortLiqUsd15m: shortUsd,
+      longLiqUsd15m: longUsd,
+      liqVwap15m: usd > 0 ? pv / usd : 0,
+      session,
+      flowCount,
     };
   }
 

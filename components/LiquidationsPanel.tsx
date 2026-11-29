@@ -2,9 +2,9 @@
 
 import { memo } from "react";
 import { fmtPrice, fmtUsd } from "@/lib/format";
-import { EXCHANGES, type LiquidationSnapshot } from "@/lib/liquidationFeed";
+import type { LiquidationSnapshot } from "@/lib/liquidationFeed";
 import type { LiqEvent } from "@/lib/liquidations";
-import type { SocketStatus } from "@/lib/reconnectingSocket";
+import { SOURCE_BY_CODE, SOURCE_IDS } from "@/lib/liqSources";
 import { cx } from "./ui/primitives";
 
 function hms(ts: number): string {
@@ -13,27 +13,29 @@ function hms(ts: number): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-const STATUS_TONE: Record<SocketStatus, string> = {
-  open: "bg-gain",
-  connecting: "blink bg-alert",
-  reconnecting: "blink bg-alert",
-  error: "bg-loss",
-  closed: "bg-fg-3",
-};
-
 const TapeRow = memo(function TapeRow({ e }: { e: LiqEvent }) {
   const long = e.side === "LONG";
+  const flow = e.kind === "TAKER_FLOW";
+  const label = flow ? (long ? "SELL FLOW" : "BUY FLOW") : long ? "LONG LIQ" : "SHORT LIQ";
   return (
     <div
       role="row"
       className="grid h-8 grid-cols-[2.6rem_4.6rem_minmax(0,1fr)_minmax(0,1fr)_3.9rem] items-center gap-x-2 border-b border-line px-2 text-[11px] last:border-b-0 sm:px-3"
-      title={e.instrument}
+      title={`${SOURCE_BY_CODE[e.exchange]?.label ?? e.exchange} · ${e.instrument}${flow ? " · public taker fill (not a liquidation)" : ""}`}
+      data-kind={e.kind}
     >
       <span role="cell" className="num rounded-[2px] border border-line px-1 text-center text-[9.5px] text-fg-2">
         {e.exchange}
       </span>
-      <span role="cell" className={cx("num text-[10.5px] font-semibold", long ? "text-loss" : "text-gain")}>
-        {long ? "LONG LIQ" : "SHORT LIQ"}
+      <span
+        role="cell"
+        className={cx(
+          "num whitespace-nowrap text-[10.5px]",
+          // Taker flow is set apart from forced liquidations: regular weight, muted tone.
+          flow ? "font-normal text-fg-2" : cx("font-semibold", long ? "text-loss" : "text-gain"),
+        )}
+      >
+        {label}
       </span>
       <span role="cell" className="num text-right text-fg">
         {fmtUsd(e.usd)}
@@ -48,7 +50,7 @@ const TapeRow = memo(function TapeRow({ e }: { e: LiqEvent }) {
   );
 });
 
-export function LiquidationsPanel({ snap }: { snap: LiquidationSnapshot }) {
+export function LiquidationsPanel({ snap, onOpenSources }: { snap: LiquidationSnapshot; onOpenSources: () => void }) {
   const { window15m: w } = snap;
   const total = w.longUsd + w.shortUsd;
   const longShare = total > 0 ? (w.longUsd / total) * 100 : 50;
@@ -60,14 +62,17 @@ export function LiquidationsPanel({ snap }: { snap: LiquidationSnapshot }) {
           <span className="sm:hidden">Liqs</span>
           <span className="hidden sm:inline">Liquidations</span> · <span className="num text-fg-2">{snap.base}</span>
         </h3>
-        <div className="flex shrink-0 items-center gap-2" aria-label="Exchange connection status">
-          {EXCHANGES.map((ex) => (
-            <span key={ex} className="num flex items-center gap-1 text-[10px] text-fg-2" title={snap.notes[ex] ?? `${ex}: ${snap.status[ex]}`}>
-              <span aria-hidden className={cx("h-1.5 w-1.5", STATUS_TONE[snap.status[ex]])} />
-              {ex}
-            </span>
-          ))}
-        </div>
+        {/* Per-source status and switches live in the drawer's Settings cog. */}
+        <button
+          type="button"
+          onClick={onOpenSources}
+          data-testid="liq-sources"
+          aria-label={`Data sources: ${snap.enabled.length} of ${SOURCE_IDS.length} enabled. Open settings`}
+          title="Manage data sources (Settings)"
+          className="num inline-flex h-6 shrink-0 items-center rounded-[3px] border border-line px-1.5 text-[10.5px] text-fg-2 tabular-nums hover:bg-row-hover hover:text-fg"
+        >
+          Sources ({snap.enabled.length}/{SOURCE_IDS.length})
+        </button>
       </header>
 
       <div className="grid grid-cols-2 border-b border-line">
@@ -98,7 +103,9 @@ export function LiquidationsPanel({ snap }: { snap: LiquidationSnapshot }) {
         </div>
         {snap.tape.length === 0 ? (
           <p className="px-3 py-5 text-center text-[11px] text-fg-3">
-            Waiting for {snap.base} liquidations on Binance, Bybit and OKX. Session started; events stream live.
+            {snap.enabled.length === 0
+              ? "All data sources are off. Enable them under Sources."
+              : `Waiting for ${snap.base} liquidations on ${snap.enabled.length} source${snap.enabled.length === 1 ? "" : "s"}. Session started; events stream live.`}
           </p>
         ) : (
           snap.tape.map((e) => <TapeRow key={e.id} e={e} />)
@@ -108,7 +115,9 @@ export function LiquidationsPanel({ snap }: { snap: LiquidationSnapshot }) {
         <span>
           Session {snap.session.count} · L {fmtUsd(snap.session.longUsd)} · S {fmtUsd(snap.session.shortUsd)}
         </span>
-        <span>15M n={w.count}</span>
+        <span>
+          {snap.flowCount > 0 && <>Flow {snap.flowCount} · </>}15M n={w.count}
+        </span>
       </footer>
     </section>
   );

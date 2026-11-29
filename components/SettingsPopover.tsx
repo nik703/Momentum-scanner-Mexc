@@ -1,9 +1,21 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { useAudioVolume } from "@/hooks/useAppSettings";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useAudioVolume, useFeedSources } from "@/hooks/useAppSettings";
 import { unlockAudio } from "@/lib/audio";
+import { SOURCES, SOURCE_IDS, type SourceId } from "@/lib/liqSources";
+import { sourceStatusStore, type SourceStatus } from "@/lib/sourceStatus";
 import { cx } from "./ui/primitives";
+
+const OPEN_EVENT = "mx:open-settings";
+
+/**
+ * Opens a SettingsPopover by its testId from elsewhere in the UI (e.g. the drawer's
+ * "Sources (n/9)" button), optionally scrolling a section of the panel into view.
+ */
+export function openSettings(testId: string, section?: string): void {
+  window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: { testId, section } }));
+}
 
 function CogIcon() {
   return (
@@ -36,6 +48,26 @@ export function SettingsPopover({
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [focusSection, setFocusSection] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const d = (e as CustomEvent<{ testId?: string; section?: string }>).detail;
+      if (d?.testId !== testId) return;
+      setOpen(true);
+      setFocusSection(d.section ?? null);
+    };
+    window.addEventListener(OPEN_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_EVENT, onOpen);
+  }, [testId]);
+
+  useEffect(() => {
+    if (!open || !focusSection) return;
+    const el = panelRef.current?.querySelector<HTMLElement>(`[data-section="${focusSection}"]`);
+    el?.scrollIntoView({ block: "nearest" });
+    el?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+  }, [open, focusSection]);
 
   useEffect(() => {
     if (!open) return;
@@ -78,11 +110,13 @@ export function SettingsPopover({
       </button>
       {open && (
         <div
+          ref={panelRef}
           id={panelId}
           role="dialog"
           aria-label={label}
           data-testid={`${testId}-panel`}
-          className="num absolute right-0 top-full z-[60] mt-1 w-[240px] rounded-[3px] border border-line bg-panel py-1 text-[11.5px] tabular-nums"
+          // Capped to the viewport (the drawer cog holds ~20 rows) and scrollable inside.
+          className="num absolute right-0 top-full z-[60] mt-1 max-h-[calc(100dvh-96px)] w-[240px] overflow-y-auto overscroll-contain rounded-[3px] border border-line bg-panel py-1 text-[11.5px] tabular-nums"
         >
           {children}
         </div>
@@ -239,6 +273,79 @@ export function VolumeControl({ testIdPrefix = "volume" }: { testIdPrefix?: stri
       <span className="w-7 text-right font-mono text-[11px] tabular-nums text-fg" data-testid={`${testIdPrefix}-readout`} aria-hidden>
         {volume}
       </span>
+    </div>
+  );
+}
+
+const DOT: Record<SourceStatus, string> = {
+  open: "bg-gain",
+  connecting: "bg-alert",
+  reconnecting: "bg-alert",
+  error: "bg-loss",
+  closed: "bg-fg-3",
+  idle: "bg-fg-3",
+};
+
+const STATUS_TEXT: Record<SourceStatus, string> = {
+  open: "connected",
+  connecting: "connecting",
+  reconnecting: "reconnecting",
+  error: "error",
+  closed: "not streaming",
+  idle: "idle",
+};
+
+/**
+ * "Data Sources (n/9)": All / None, one switch per cross-exchange source and a live connection dot
+ * (green connected, amber connecting, muted idle/off) while a drawer feed is running. Rendered in
+ * both cogs against the same persisted set (mexc_feed_sources_v2), so they always agree.
+ */
+export function DataSourcesSection({ testIdPrefix }: { testIdPrefix: string }) {
+  const { enabled, isOn, toggle, setAll, setNone } = useFeedSources();
+  const live = useSyncExternalStore(sourceStatusStore.subscribe, sourceStatusStore.getSnapshot, sourceStatusStore.getServerSnapshot);
+  return (
+    <div data-section="sources" data-testid={`${testIdPrefix}-sources`}>
+      <div className="flex h-8 items-center justify-between gap-2 px-2.5">
+        <span className="text-[9.5px] uppercase tracking-wider text-fg-3" data-testid={`${testIdPrefix}-sources-count`}>
+          Data Sources ({enabled.length}/{SOURCE_IDS.length})
+        </span>
+        <div className="flex items-center gap-1">
+          <SettingsAction label="Enable all data sources" testId={`${testIdPrefix}-sources-all`} onClick={setAll}>
+            All
+          </SettingsAction>
+          <SettingsAction label="Disable all data sources" testId={`${testIdPrefix}-sources-none`} onClick={setNone}>
+            None
+          </SettingsAction>
+        </div>
+      </div>
+      <div className="max-h-[172px] overflow-y-auto overscroll-contain border-y border-line" role="group" aria-label="Data sources">
+        {SOURCES.map((src) => {
+          const on = isOn(src.id);
+          const st: SourceStatus = on && live.active ? live.status[src.id] : "idle";
+          const note = on ? live.notes[src.id] : undefined;
+          const title = `${src.label}: ${on ? STATUS_TEXT[st] : "off"}${note ? ` (${note})` : ""}${src.kind === "TAKER_FLOW" ? " · public taker flow, not liquidations" : ""}`;
+          return (
+            <div key={src.id} className="flex h-7 items-center justify-between gap-2 px-2.5" title={title}>
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span
+                  aria-hidden
+                  data-testid={`${testIdPrefix}-source-dot-${src.id}`}
+                  data-status={on ? st : "off"}
+                  className={cx("h-1.5 w-1.5 shrink-0", on ? DOT[st] : "bg-line-strong", on && (st === "connecting" || st === "reconnecting") && "blink")}
+                />
+                <span className={cx("truncate", on ? "text-fg-2" : "text-fg-3")}>{src.label}</span>
+              </span>
+              <SettingsSwitch
+                label={`${src.label} data source`}
+                testId={`${testIdPrefix}-source-${src.id}`}
+                checked={on}
+                onChange={(v) => toggle(src.id as SourceId, v)}
+              />
+            </div>
+          );
+        })}
+      </div>
+      <p className="px-2.5 pb-0.5 pt-1 text-[10px] leading-tight text-fg-3">AlphaX omitted (no public futures WS API).</p>
     </div>
   );
 }

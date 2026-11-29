@@ -6,6 +6,7 @@ import {
   useBgPriceSetting,
   useLiqOverlaySetting,
   useAudioVolume,
+  useFeedSources,
   useSmoothSetting,
   useThemeSetting,
 } from "@/hooks/useAppSettings";
@@ -15,12 +16,22 @@ import { playLongLiqPing, playShortLiqPing, unlockAudio } from "@/lib/audio";
 import { calculateBiasScore, type BiasDeal } from "@/lib/biasScore";
 import type { ContractSnapshot } from "@/lib/contractFeed";
 import { fmtPct, fmtUsd1, makePriceFormatter } from "@/lib/format";
+import { SOURCE_BY_ID } from "@/lib/liqSources";
 import type { ContractTicker } from "@/lib/types";
 import { DirectionalBiasBar } from "./DirectionalBiasBar";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { LiquidationsPanel } from "./LiquidationsPanel";
 import { MicroChart, type ChartTimeframe } from "./MicroChart";
-import { SettingsAction, SettingsDivider, SettingsPopover, SettingsRow, SettingsSwitch, VolumeControl } from "./SettingsPopover";
+import {
+  DataSourcesSection,
+  openSettings,
+  SettingsAction,
+  SettingsDivider,
+  SettingsPopover,
+  SettingsRow,
+  SettingsSwitch,
+  VolumeControl,
+} from "./SettingsPopover";
 import { Badge, SegmentedControl, cx } from "./ui/primitives";
 
 const CHART_TFS = [
@@ -219,6 +230,8 @@ function DrawerSettings() {
       <SettingsRow label="BG price" hint="Large live price watermark behind the candles">
         <SettingsSwitch label="Background price watermark" testId="set-bg-price" checked={bgPrice} onChange={setBgPrice} />
       </SettingsRow>
+      <SettingsDivider />
+      <DataSourcesSection testIdPrefix="drawer-src" />
     </SettingsPopover>
   );
 }
@@ -328,8 +341,10 @@ function InspectorBody({
   const [liqOverlay] = useLiqOverlaySetting();
   const [smooth] = useSmoothSetting();
   const [bgPrice] = useBgPriceSetting();
+  const { enabled: sources } = useFeedSources();
   const liqs = useCrossExchangeLiquidations(symbol, feed.detail?.baseCoin, {
     enabled: feed.status === "ready",
+    sources,
     volume,
     drawerOpenedAtRef,
   });
@@ -371,7 +386,8 @@ function InspectorBody({
   );
   // Rolling 15m window + session tape (the bucketing dedupes by id). Stable between flushes.
   const liqEvents = useMemo(() => [...liqs.windowEvents, ...liqs.tape], [liqs.windowEvents, liqs.tape]);
-  const liqReady = liqs.status.BN === "open" || liqs.status.BYB === "open" || liqs.status.OKX === "open";
+  // The LIQ bias component is "live" once any forced-liquidation source (not taker flow) is connected.
+  const liqReady = liqs.enabled.some((id) => SOURCE_BY_ID[id].kind === "LIQUIDATION" && liqs.status[id] === "open");
 
   return (
     <>
@@ -406,7 +422,7 @@ function InspectorBody({
 
       {/* Liquidations */}
       <div className="px-2 py-2 sm:px-3">
-        <LiquidationsPanel snap={liqs} />
+        <LiquidationsPanel snap={liqs} onOpenSources={() => openSettings("drawer-settings", "sources")} />
       </div>
     </>
   );
