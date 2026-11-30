@@ -7,7 +7,7 @@ import type {
   ContractTrade,
   UniverseItem,
 } from "./types.ts";
-import { fetchJsonBounded, UPSTREAM_TIMEOUT_MS } from "./server/upstream.ts";
+import { fetchJsonBounded, UpstreamError, UPSTREAM_TIMEOUT_MS } from "./server/upstream.ts";
 import { MAX_QTY, priceNum, saneTs } from "./sanitize.ts";
 import { isContractSymbol } from "./symbol.ts";
 
@@ -65,8 +65,8 @@ interface MexcEnvelope<T> {
  * One MEXC REST call: bounded fetch (5s timeout incl. body, JSON content-type, 4MB cap) plus the
  * MEXC envelope check. Transport failures throw UpstreamError; business errors throw MexcError.
  */
-async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const body = await fetchJsonBounded<MexcEnvelope<T>>(url, { label: "MEXC", signal, timeoutMs: UPSTREAM_TIMEOUT_MS });
+async function getJson<T>(url: string, signal?: AbortSignal, timeoutMs = UPSTREAM_TIMEOUT_MS): Promise<T> {
+  const body = await fetchJsonBounded<MexcEnvelope<T>>(url, { label: "MEXC", signal, timeoutMs });
   if (typeof body !== "object" || body === null || typeof body.success !== "boolean") {
     throw new MexcError("MEXC returned an unexpected payload", null);
   }
@@ -203,13 +203,15 @@ const num = (v: unknown, fallback = 0): number => (typeof v === "number" && Numb
  * Throws MexcError; `.notFound` is true when the contract does not exist.
  */
 /** getJson with one short retry for transient failures. A definitive "not found" is never retried. */
-async function getJsonRetry<T>(url: string): Promise<T> {
+async function getJsonRetry<T>(url: string, timeoutMs: number): Promise<T> {
   try {
-    return await getJson<T>(url);
+    return await getJson<T>(url, undefined, timeoutMs);
   } catch (e) {
+    // A definitive "not found" and an HTTP 403/451 block are never retried: fail over instead.
     if (e instanceof MexcError && e.notFound) throw e;
+    if (e instanceof UpstreamError && (e.httpStatus === 403 || e.httpStatus === 451)) throw e;
     await new Promise((r) => setTimeout(r, 300));
-    return getJson<T>(url);
+    return getJson<T>(url, undefined, timeoutMs);
   }
 }
 
@@ -247,14 +249,14 @@ export function normalizeDeals(raw: unknown): ContractTrade[] {
   return out.sort((a, b) => a.timestampMs - b.timestampMs);
 }
 
-export async function fetchContractDetail(symbol: string): Promise<ContractDetail> {
+export async function fetchContractDetail(symbol: string, timeoutMs = UPSTREAM_TIMEOUT_MS): Promise<ContractDetail> {
   const q = encodeURIComponent(symbol);
   // All legs run in parallel. Trades are optional: a failure or empty list falls back to [].
   const [klineR, tickerR, infoR, dealsR] = await Promise.allSettled([
-    getJsonRetry<RawKlineFull>(`${BASE}/kline/${q}?interval=Min1&limit=60`),
-    getJsonRetry<RawTickerFull>(`${BASE}/ticker?symbol=${q}`),
-    getJsonRetry<RawContractInfo>(`${BASE}/detail?symbol=${q}`),
-    getJson<RawDeal[]>(`${BASE}/deals/${q}?limit=100`),
+    getJsonRetry<RawKlineFull>(`${BASE}/kline/${q}?interval=Min1&limit=60`, timeoutMs),
+    getJsonRetry<RawTickerFull>(`${BASE}/ticker?symbol=${q}`, timeoutMs),
+    getJsonRetry<RawContractInfo>(`${BASE}/detail?symbol=${q}`, timeoutMs),
+    getJson<RawDeal[]>(`${BASE}/deals/${q}?limit=100`, undefined, timeoutMs),
   ]);
 
   // A 1001 from any leg means the contract does not exist.
@@ -313,6 +315,8 @@ export async function fetchContractDetail(symbol: string): Promise<ContractDetai
   const info = typeof infoRaw === "object" && infoRaw !== null ? infoRaw : null;
   return {
     symbol,
+    source: "MEXC",
+    volumeUnit: "contracts",
     baseCoin:
       typeof info?.baseCoin === "string" && /^[A-Z0-9]{1,20}$/.test(info.baseCoin) ? info.baseCoin : symbol.replace(/_USDT$/, ""),
     contractSize: info && Number.isFinite(info.contractSize) && info.contractSize > 0 ? info.contractSize : null,

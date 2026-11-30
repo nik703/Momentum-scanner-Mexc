@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useScanner } from "@/hooks/useScanner";
 import { migrateLegacyAudio, useAudioVolume } from "@/hooks/useAppSettings";
-import { prefetchUniverse } from "@/hooks/useContractUniverse";
+import { prefetchUniverse, universeItem } from "@/hooks/useContractUniverse";
+import type { ContractSeed } from "@/lib/contractFeed";
 import { useLeaderboardAlerts } from "@/hooks/useLeaderboardAlerts";
 import { usePersistentState } from "@/hooks/usePersistentState";
 import { playLeaderboardPing, unlockAudio } from "@/lib/audio";
-import { TIMEFRAMES, type Timeframe } from "@/lib/types";
+import { TIMEFRAMES, type ScannerRow, type Timeframe } from "@/lib/types";
 import { ContractDrawer } from "./ContractDrawer";
 import { LeaderboardTable, type BoardRow } from "./LeaderboardTable";
 import { StatusBar } from "./StatusBar";
@@ -246,11 +247,30 @@ export function Scanner() {
         tracked={snap.tracked}
         lastTickAt={snap.lastTickAt}
         syncedAt={snap.bootstrapAt}
+        baselineSource={snap.baselineSource}
         audioLocked={volume > 0 && !audioReady}
       />
 
       {/* Keyed by symbol: switching contracts tears down one feed (sending unsubs) and starts the next. */}
-      {inspect && <ContractDrawer key={inspect} symbol={inspect} onClose={closeDrawer} />}
+      {inspect && <ContractDrawer key={inspect} symbol={inspect} seed={seedFor(inspect, frozen?.rows ?? snap.rows)} onClose={closeDrawer} />}
     </div>
   );
+}
+
+/**
+ * What the main page already knows about a contract: the scanner row (MEXC live price, 24h
+ * turnover, contract volume) and the lookup list (24h change). Seeds the drawer's header, and its
+ * contract size, if MEXC REST history is unavailable.
+ */
+function seedFor(symbol: string, rows: readonly ScannerRow[]): ContractSeed | null {
+  const row = rows.find((r) => r.symbol === symbol);
+  const item = universeItem(symbol);
+  const lastPrice = row?.price ?? item?.lastPrice ?? 0;
+  if (!(lastPrice > 0)) return null;
+  return {
+    lastPrice,
+    amount24: row?.amount24 ?? item?.amount24,
+    volume24: row?.volume24,
+    riseFallRate: item?.riseFallRate,
+  };
 }

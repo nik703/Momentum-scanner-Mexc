@@ -46,7 +46,7 @@ export async function fetchJsonBounded<T = unknown>(url: string, opts: BoundedFe
       cache: "no-store",
       signal,
       redirect: "error", // never follow an upstream redirect somewhere unexpected
-      headers: { accept: "application/json" },
+      headers: { accept: "application/json, text/plain, */*" },
     });
   } catch {
     throw isTimeout()
@@ -107,4 +107,45 @@ async function readCapped(res: Response, maxBytes: number): Promise<string> {
     off += c.byteLength;
   }
   return new TextDecoder().decode(buf);
+}
+
+/**
+ * Like fetchJsonBounded, but resolves 4xx/5xx with their status and (JSON) body instead of
+ * throwing, so callers can tell "not listed" (400/404 + venue error code) from "blocked" (403/451).
+ * Rejects only on network failure, timeout or an oversized body.
+ */
+export async function fetchJsonStatus(
+  url: string,
+  opts: BoundedFetchOptions = {},
+): Promise<{ status: number; body: unknown }> {
+  const { timeoutMs = UPSTREAM_TIMEOUT_MS, maxBytes = UPSTREAM_MAX_BYTES, label = "Upstream" } = opts;
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = opts.signal ? AbortSignal.any([timeout, opts.signal]) : timeout;
+  let res: Response;
+  try {
+    res = await fetch(url, { cache: "no-store", signal, redirect: "error", headers: { accept: "application/json, text/plain, */*" } });
+  } catch {
+    throw new UpstreamError(timeout.aborted || opts.signal?.aborted ? `${label} request timed out` : `${label} unreachable`, timeout.aborted ? "timeout" : "network");
+  }
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    throw new UpstreamError(`${label} response too large`, "too-large", res.status);
+  }
+  let text = "";
+  try {
+    text = await readCapped(res, maxBytes);
+  } catch (e) {
+    if (e instanceof UpstreamError) throw e;
+    throw new UpstreamError(`${label} connection dropped`, "network", res.status);
+  }
+  let body: unknown = null;
+  if (/\bjson\b/i.test(res.headers.get("content-type") ?? "") || /^[\[{]/.test(text.trimStart())) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = null;
+    }
+  }
+  return { status: res.status, body };
 }

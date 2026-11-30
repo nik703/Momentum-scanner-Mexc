@@ -58,6 +58,11 @@ const getSnapshot = () => state;
  * Loads the lookup list once while the scanner is showing (called after the first bootstrap),
  * so searching inside an open drawer is purely in-memory with no request.
  */
+/** The cached lookup-list entry for a symbol (no request), e.g. to seed the drawer. */
+export function universeItem(symbol: string): UniverseItem | undefined {
+  return state.items.find((i) => i.symbol === symbol);
+}
+
 export function prefetchUniverse(): void {
   void load();
 }

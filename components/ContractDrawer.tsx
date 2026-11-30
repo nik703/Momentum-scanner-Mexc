@@ -14,10 +14,10 @@ import { useContractFeed } from "@/hooks/useContractFeed";
 import { useCrossExchangeLiquidations } from "@/hooks/useCrossExchangeLiquidations";
 import { playLongLiqPing, playShortLiqPing, unlockAudio } from "@/lib/audio";
 import { calculateBiasScore, type BiasDeal } from "@/lib/biasScore";
-import type { ContractSnapshot } from "@/lib/contractFeed";
+import type { ContractSeed, ContractSnapshot } from "@/lib/contractFeed";
 import { fmtPct, fmtUsd1, makePriceFormatter } from "@/lib/format";
 import { SOURCE_BY_ID } from "@/lib/liqSources";
-import type { ContractTicker } from "@/lib/types";
+import type { ContractTicker, HistorySource } from "@/lib/types";
 import { DirectionalBiasBar } from "./DirectionalBiasBar";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { LiquidationsPanel } from "./LiquidationsPanel";
@@ -147,6 +147,33 @@ function PriceStrip({ ticker: t, priceScale }: { ticker: ContractTicker | null; 
  * Contract Inspection Drawer: a 520px right slide-over below the top bar on desktop, and a
  * full-screen sheet on mobile. It is not modal: the scanner and its Top 10 alerts keep running.
  */
+const HIST_TITLE: Record<HistorySource, string> = {
+  MEXC: "Chart history from MEXC REST; live updates from the MEXC WebSocket",
+  BYBIT: "MEXC REST unavailable: chart history (60m candles, recent trades) from Bybit; live updates from the MEXC WebSocket",
+  BINANCE: "MEXC REST unavailable: chart history from Binance Futures; live updates from the MEXC WebSocket",
+  OKX: "MEXC REST unavailable: chart history from OKX; live updates from the MEXC WebSocket",
+  GATE: "MEXC REST unavailable: chart history from Gate.io; live updates from the MEXC WebSocket",
+  LIVE: "No REST history available (MEXC blocked, not listed elsewhere): the chart builds from the live MEXC WebSocket",
+};
+
+/** 10px monospace tag naming where the drawer's history came from. Amber when running on live data only. */
+function HistorySourceTag({ source }: { source: HistorySource }) {
+  const live = source === "LIVE";
+  return (
+    <span
+      data-testid="hist-source"
+      data-source={source}
+      title={HIST_TITLE[source]}
+      className={cx(
+        "shrink-0 whitespace-nowrap rounded-[2px] border px-1 font-mono text-[10px] leading-[14px] tabular-nums",
+        live ? "border-alert text-alert" : "border-line text-fg-3",
+      )}
+    >
+      {live ? "MEXC LIVE ONLY" : `HIST: ${source}`}
+    </span>
+  );
+}
+
 /** One-click copy of the contract symbol (moved here from the leaderboard rows). */
 function CopySymbol({ symbol }: { symbol: string }) {
   const [copied, setCopied] = useState(false);
@@ -236,8 +263,8 @@ function DrawerSettings() {
   );
 }
 
-export function ContractDrawer({ symbol, onClose }: { symbol: string; onClose: () => void }) {
-  const feed = useContractFeed(symbol);
+export function ContractDrawer({ symbol, seed = null, onClose }: { symbol: string; seed?: ContractSeed | null; onClose: () => void }) {
+  const feed = useContractFeed(symbol, seed);
   const closeRef = useRef<HTMLButtonElement>(null);
   // Liquidation pings only fire for events received after this moment. The drawer is keyed by
   // symbol, so switching contracts remounts it and re-arms the guard.
@@ -269,14 +296,18 @@ export function ContractDrawer({ symbol, onClose }: { symbol: string; onClose: (
           <span className="font-normal text-fg-3">_USDT</span>
         </h2>
         <CopySymbol symbol={symbol} />
-        <Badge>Perp</Badge>
+        {/* "Perp" yields its slot to the history-source tag on narrow screens. */}
+        <span className={feed.source ? "hidden sm:contents" : "contents"}>
+          <Badge>Perp</Badge>
+        </span>
         {feed.status !== "error" && (
           <span
-            className={cx("h-1.5 w-1.5", wsOk ? "bg-gain" : "blink bg-alert")}
+            className={cx("h-1.5 w-1.5 shrink-0", wsOk ? "bg-gain" : "blink bg-alert")}
             title={`MEXC stream: ${feed.ws}`}
             aria-label={`MEXC stream ${feed.ws}`}
           />
         )}
+        {feed.source && <HistorySourceTag source={feed.source} />}
         <a
           href={`https://futures.mexc.com/exchange/${encodeURIComponent(symbol)}`}
           target="_blank"

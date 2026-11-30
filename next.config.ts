@@ -13,12 +13,14 @@ const CONNECT_SRC = [
   "wss://contract.mexc.com",
   "wss://fstream.binance.com",
   "wss://stream.bybit.com",
-  "https://www.okx.com",
+  "https://www.okx.com", // OKX ctVal + drawer history fallback
+  "https://api.bybit.com", // drawer history fallback (browser tier)
+  "https://fapi.binance.com", // drawer history fallback (browser tier)
   "wss://ws.okx.com",
   "wss://ws.okx.com:8443",
   "wss://ws.bitget.com",
   "wss://fx-ws.gateio.ws",
-  "https://api.gateio.ws", // Gate contract multiplier (quanto_multiplier)
+  "https://api.gateio.ws", // Gate contract multipliers + drawer history fallback
   "wss://futures.kraken.com",
   "wss://api.hbdm.com", // HTX
   "wss://indexer.dydx.trade",

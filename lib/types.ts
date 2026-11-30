@@ -21,9 +21,18 @@ export interface BootstrapSymbol {
   k: BootstrapCandles;
 }
 
+/** Where the scanner's baseline Min5 history came from (MEXC normally; a fallback venue when MEXC REST is blocked). */
+export type BootstrapSource = "MEXC" | "BINANCE" | "BYBIT" | "OKX" | "GATE";
+
 export interface BootstrapPayload {
   generatedAt: number;
   interval: "Min5";
+  /**
+   * "MEXC" (default when absent). For a fallback venue, `amount24`/`volume24` and candle turnover
+   * are that venue's figures and symbols may include coins MEXC doesn't list: the client re-anchors
+   * and rescales each symbol on its first MEXC WebSocket tick and hides symbols MEXC never ticks.
+   */
+  source?: BootstrapSource;
   symbols: BootstrapSymbol[];
   /** Symbols whose kline fetch failed (they are omitted from `symbols`). */
   failed: number;
@@ -49,6 +58,8 @@ export interface ScannerRow {
   symbol: string;
   price: number;
   amount24: number;
+  /** MEXC 24h volume in contracts (from the live ticker), when known. Seeds the drawer's contract size. */
+  volume24?: number;
   /** -1 / 0 / 1 direction of the latest price change. */
   tickDir: -1 | 0 | 1;
   /** Increments whenever the price changes; used to retrigger the flash animation. */
@@ -106,8 +117,19 @@ export interface ContractTrade {
   timestampMs: number;
 }
 
+/** Venue that provided the drawer's REST history. "LIVE" = none: MEXC WebSocket only. */
+export type HistorySource = "MEXC" | "BYBIT" | "BINANCE" | "OKX" | "GATE" | "LIVE";
+
 export interface ContractDetail {
   symbol: string;
+  /** Which venue served the 60×Min1 / trades / ticker bootstrap. Absent on older payloads = "MEXC". */
+  source?: HistorySource;
+  /**
+   * "contracts": kline `vol` and trade `vol` are MEXC contracts (source MEXC).
+   * "base": they are base-coin quantities (fallback venues); the client converts them into MEXC
+   * contracts once MEXC's contract size is known from the live stream.
+   */
+  volumeUnit?: "contracts" | "base";
   baseCoin: string;
   /** Base units per contract (e.g. 0.0001 BTC). Null if the detail endpoint failed. */
   contractSize: number | null;

@@ -19,6 +19,8 @@ import {
   parseKrakenLiquidation,
 } from "../lib/liquidations.ts";
 import { SOURCE_IDS } from "../lib/liqSources.ts";
+import { fetchVenueHistory, venueCandidates, type FetchJson } from "../lib/contractHistory.ts";
+import { estimateContractSize } from "../lib/contractFeed.ts";
 import { parseFeedSources } from "../hooks/useAppSettings.ts";
 import { isContractSymbol } from "../lib/symbol.ts";
 import {
@@ -73,6 +75,20 @@ function check(name: string, fn: () => void) {
     failures.push(name);
     console.log(`  ✗ ${name}\n      ${e instanceof Error ? e.message.split("\n").join("\n      ") : String(e)}`);
   }
+}
+/** Async checks are chained in order and awaited before the summary. */
+let asyncChain: Promise<void> = Promise.resolve();
+function checkAsync(name: string, fn: () => Promise<void>) {
+  asyncChain = asyncChain.then(async () => {
+    try {
+      await fn();
+      passed++;
+      console.log(`  ✓ ${name}`);
+    } catch (e) {
+      failures.push(name);
+      console.log(`  ✗ ${name}\n      ${e instanceof Error ? e.message : String(e)}`);
+    }
+  });
 }
 const finiteResult = (r: BiasResult) => {
   for (const [k, v] of [...Object.entries(r), ...Object.entries(r.breakdown)]) {
@@ -837,8 +853,48 @@ check("mexc_feed_sources_v2: all 9 ON by default, [] = none, junk sanitized", ()
   assert.deepEqual(parseFeedSources("{bad"), [...SOURCE_IDS]);
 });
 
-console.log(`\n${passed} passed, ${failures.length} failed`);
-if (failures.length) {
-  console.log(`Failures:\n - ${failures.join("\n - ")}`);
-  process.exit(1);
+console.log("\n[12] MEXC REST fallback (venue history)");
+{
+  const T0 = Math.floor(Date.now() / 60_000) * 60_000 - 2 * 60_000;
+  const bybitOnly = (sym: string): FetchJson => async (url) => {
+    const u = new URL(url);
+    if (u.host !== "api.bybit.com") return { status: 403, body: null };
+    if (u.searchParams.get("symbol") !== sym) return { status: 200, body: { retCode: 10001, result: {} } };
+    if (u.pathname.endsWith("/kline")) {
+      // newest first
+      return { status: 200, body: { retCode: 0, result: { list: [2, 1, 0].map((i) => [String(T0 + i * 60_000), "0.002", "0.0021", "0.0019", "0.002", "500", "1"]) } } };
+    }
+    if (u.pathname.endsWith("/recent-trade")) return { status: 200, body: { retCode: 0, result: { list: [{ execId: "x", price: "0.002", size: "1000", side: "Sell", time: String(Date.now()) }] } } };
+    return { status: 200, body: { retCode: 0, result: { list: [{ lastPrice: "0.002", price24hPcnt: "0.05" }] } } };
+  };
+  checkAsync("Bybit history: newest-first list reversed, Sell -> side 2, venue order respected", async () => {
+    const r = await fetchVenueHistory("XYZ_USDT", { fetchJson: bybitOnly("XYZUSDT") });
+    assert.equal(r.history?.source, "BYBIT");
+    assert.deepEqual(r.history!.candles.map((c) => c.timestamp), [T0, T0 + 60_000, T0 + 120_000]);
+    assert.equal(r.history!.deals[0].side, 2);
+  });
+  checkAsync("1000-prefixed MEXC symbol on a venue listing the plain coin: price x1000, qty /1000", async () => {
+    assert.deepEqual(venueCandidates("1000PEPE_USDT"), [{ base: "1000PEPE", m: 1 }, { base: "PEPE", m: 1000 }]);
+    const r = await fetchVenueHistory("1000PEPE_USDT", { fetchJson: bybitOnly("PEPEUSDT") });
+    assert.ok(Math.abs(r.history!.candles[0].close - 2) < 1e-12);
+    assert.ok(Math.abs(r.history!.candles[0].vol - 0.5) < 1e-12);
+  });
+  checkAsync("nothing listed anywhere -> null history (LIVE), never throws", async () => {
+    const r = await fetchVenueHistory("NONEXISTENT_USDT", { fetchJson: async () => { throw new TypeError("fetch failed"); } });
+    assert.equal(r.history, null);
+    assert.equal(r.attempts.length, 4);
+  });
+  checkAsync("estimateContractSize: exact powers of ten, odd sizes kept, junk -> null", async () => {
+    assert.equal(estimateContractSize(6_000_000, 1_000_000, 60_000), 0.0001);
+    assert.equal(estimateContractSize(500, 1000, 1), 0.5);
+    assert.equal(estimateContractSize(0, 1, 1), null);
+  });
 }
+
+void asyncChain.then(() => {
+  console.log(`\n${passed} passed, ${failures.length} failed`);
+  if (failures.length) {
+    console.log(`Failures:\n - ${failures.join("\n - ")}`);
+    process.exit(1);
+  }
+});

@@ -11,6 +11,7 @@ export function StatusBar({
   syncedAt,
   audioLocked,
   focusSymbol,
+  baselineSource = "MEXC",
 }: {
   status: WsStatus;
   tracked: number;
@@ -19,6 +20,8 @@ export function StatusBar({
   audioLocked: boolean;
   /** Single-coin focus mode: market-wide stream and scanner sync are paused. */
   focusSymbol: string | null;
+  /** Venue of the scanner's baseline candles; shown when MEXC REST was unavailable. */
+  baselineSource?: string;
 }) {
   const ok = status === "CONNECTED";
   return (
@@ -40,6 +43,11 @@ export function StatusBar({
       <span className="hidden sm:inline">
         SYNC <span className="text-fg">{fmtClock(syncedAt)}</span>
       </span>
+      {baselineSource !== "MEXC" && (
+        <span className="text-alert" data-testid="baseline-source" title="MEXC REST unavailable: baseline Min5 candles from another venue, rescaled to MEXC on each symbol's first live tick">
+          BASELINE {baselineSource}
+        </span>
+      )}
       {focusSymbol && (
         <span className="text-alert" data-testid="focus-mode">
           FOCUS {focusSymbol.replace(/_USDT$/, "")} · SCANNER PAUSED

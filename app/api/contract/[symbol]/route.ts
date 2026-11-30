@@ -1,11 +1,15 @@
-import { fetchContractDetail, MexcError } from "@/lib/mexc";
-import { UpstreamError } from "@/lib/server/upstream";
+import { MexcError } from "@/lib/mexc";
+import { fetchContractWithFallback, summarizeAttempts, type ContractWithFallback } from "@/lib/server/contractFallback";
 import { clientKey, hasQuery, jsonError, RateLimiter, rejectQuery, tooMany } from "@/lib/server/http";
 import { contractListing } from "@/lib/server/universe";
 import { isContractSymbol } from "@/lib/symbol";
-import type { ContractDetail } from "@/lib/types";
 
 export const runtime = "nodejs";
+/**
+ * Run upstream requests from European edge regions (Stockholm, Frankfurt, London) rather than the
+ * US default: Binance Futures and Bybit refuse US IPs (HTTP 451 / CloudFront 403).
+ */
+export const preferredRegion = ["arn1", "fra1", "lhr1"];
 export const dynamic = "force-dynamic";
 export const maxDuration = 15;
 
@@ -17,12 +21,12 @@ const CACHE_400 = "public, s-maxage=300";
 /** Concurrent / repeated requests for one symbol share one upstream fetch for this long. */
 const DETAIL_MEMO_MS = 2_000;
 const DETAIL_MEMO_MAX = 256;
-const detailMemo = new Map<string, { at: number; p: Promise<ContractDetail> }>();
+const detailMemo = new Map<string, { at: number; p: Promise<ContractWithFallback> }>();
 
 /** Per client: 40 drawer opens in a burst, then 2/s. Only CDN misses reach this. */
 const limiter = new RateLimiter(40, 2);
 
-function getDetail(symbol: string): Promise<ContractDetail> {
+function getDetail(symbol: string): Promise<ContractWithFallback> {
   const now = Date.now();
   const hit = detailMemo.get(symbol);
   if (hit && now - hit.at < DETAIL_MEMO_MS) return hit.p;
@@ -30,7 +34,7 @@ function getDetail(symbol: string): Promise<ContractDetail> {
     for (const [k, v] of detailMemo) if (now - v.at >= DETAIL_MEMO_MS) detailMemo.delete(k);
     if (detailMemo.size >= DETAIL_MEMO_MAX) detailMemo.delete(detailMemo.keys().next().value!);
   }
-  const p = fetchContractDetail(symbol);
+  const p = fetchContractWithFallback(symbol);
   detailMemo.set(symbol, { at: now, p });
   p.catch(() => detailMemo.delete(symbol)); // failures are not memoized
   return p;
@@ -42,6 +46,11 @@ function getDetail(symbol: string): Promise<ContractDetail> {
  * percent-encoded or traversal forms get a 400 before any outbound request. Valid-looking symbols
  * that MEXC doesn't list get a 404 from a cached allowlist, so random-symbol enumeration and
  * `?cb=` cache-busting can't be turned into upstream traffic.
+ *
+ * Availability: MEXC REST first (3.5s budget); if it fails (e.g. HTTP 403 from a datacenter IP),
+ * the same history from Bybit -> Binance -> OKX -> Gate.io, tagged with `source`. If no venue has
+ * it, 503 { live: true }: the browser then tries the venues itself and finally runs the drawer off
+ * the live MEXC WebSocket alone.
  */
 export async function GET(req: Request, ctx: { params: Promise<{ symbol: string }> }) {
   if (hasQuery(req)) return rejectQuery();
@@ -59,15 +68,21 @@ export async function GET(req: Request, ctx: { params: Promise<{ symbol: string 
   }
 
   try {
-    const detail = await getDetail(symbol);
-    return Response.json(detail, { headers: { "Cache-Control": CACHE_OK } });
+    const r = await getDetail(symbol);
+    if (r.detail) {
+      if (r.source !== "MEXC") console.warn(`[api/contract] ${symbol}: served from ${r.source} (${summarizeAttempts(r.attempts)})`);
+      return Response.json(r.detail, { headers: { "Cache-Control": CACHE_OK, "X-History-Source": r.source } });
+    }
+    console.warn(`[api/contract] ${symbol}: no REST history anywhere (${summarizeAttempts(r.attempts)})`);
+    return Response.json(
+      { error: "History unavailable", detail: summarizeAttempts(r.attempts), live: true },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
   } catch (err) {
     if (err instanceof MexcError && err.notFound) {
       return jsonError(404, "Contract not found", `${symbol} is not an active MEXC contract`, { "Cache-Control": CACHE_404 });
     }
-    // Only our own upstream messages are returned; anything unexpected stays in the server log.
-    const known = err instanceof MexcError || err instanceof UpstreamError;
-    console.warn(`[api/contract] ${symbol}: upstream failed: ${err instanceof Error ? err.message : String(err)}`);
-    return jsonError(502, "MEXC upstream unavailable", known ? (err as Error).message : "Upstream error");
+    console.warn(`[api/contract] ${symbol}: cascade failed: ${err instanceof Error ? err.message : String(err)}`);
+    return jsonError(502, "Upstream unavailable", "Upstream error");
   }
 }

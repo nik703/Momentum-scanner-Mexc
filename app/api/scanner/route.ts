@@ -1,9 +1,12 @@
 import { buildBootstrap, MexcError } from "@/lib/mexc";
 import { clientKey, hasQuery, RateLimiter, rejectQuery, tooMany } from "@/lib/server/http";
+import { buildBootstrapFallback } from "@/lib/server/scannerFallback";
 import { UpstreamError } from "@/lib/server/upstream";
 import type { BootstrapPayload } from "@/lib/types";
 
 export const runtime = "nodejs";
+/** European edge regions: Binance Futures / Bybit (the fallbacks) refuse US IPs. */
+export const preferredRegion = ["arn1", "fra1", "lhr1"];
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
@@ -22,10 +25,29 @@ const MEMO_MS = 10_000;
 /** Per client: 30 in a burst, then 1/s (the app itself polls once a minute). */
 const limiter = new RateLimiter(30, 1);
 
+/**
+ * MEXC first. If MEXC REST fails (e.g. HTTP 403): a recent good MEXC snapshot (< 3 min) is better
+ * than another venue's numbers, so it is served (stale) first; otherwise the venue fallback
+ * (Binance -> Bybit -> OKX -> Gate) supplies the baseline candles. MEXC's live sub.tickers stream
+ * keeps running on the client either way.
+ */
+async function buildWithFallback(): Promise<BootstrapPayload> {
+  try {
+    return await buildBootstrap();
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    if (memo && (memo.payload.source ?? "MEXC") === "MEXC" && Date.now() - memo.at < STALE_OK_MS) throw err; // GET serves it stale
+    const fb = await buildBootstrapFallback();
+    console.warn(`[api/scanner] MEXC failed (${raw}); fallback: ${fb.attempts.join(" ")}`);
+    if (fb.payload) return fb.payload;
+    throw err;
+  }
+}
+
 async function getPayload(): Promise<BootstrapPayload> {
   if (memo && Date.now() - memo.at < MEMO_MS) return memo.payload;
   if (!inflight) {
-    inflight = buildBootstrap()
+    inflight = buildWithFallback()
       .then((payload) => {
         memo = { at: Date.now(), payload };
         return payload;
@@ -44,7 +66,7 @@ export async function GET(req: Request) {
   try {
     const payload = await getPayload();
     return Response.json(payload, {
-      headers: { "Cache-Control": CACHE_HEADER },
+      headers: { "Cache-Control": CACHE_HEADER, "X-Bootstrap-Source": payload.source ?? "MEXC" },
     });
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);

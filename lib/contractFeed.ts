@@ -13,11 +13,41 @@ import {
 import { mexcSocket, type MexcMessage } from "./mexcSocket.ts";
 import type { SocketStatus } from "./reconnectingSocket.ts";
 import { MAX_PRICE, saneTs } from "./sanitize.ts";
-import type { ApiError, Candle, ContractDetail, ContractTicker } from "./types.ts";
+import { fetchContractInBrowser } from "./clientContractFallback.ts";
+import { baseAsset } from "./symbol.ts";
+import type { ApiError, Candle, ContractDetail, ContractTicker, HistorySource } from "./types.ts";
 
 const FLUSH_MS = 250;
 const FETCH_TIMEOUT_MS = 15_000;
-const MAX_FETCH_RETRIES = 3;
+/** Fallback history waits at most this long for MEXC's contract size from the live stream. */
+const CS_WAIT_MS = 4_000;
+
+/** What the main page already knows about a contract (scanner row / lookup list). Seeds the drawer. */
+export interface ContractSeed {
+  lastPrice: number;
+  amount24?: number;
+  /** MEXC 24h volume in contracts (live ticker), when known. */
+  volume24?: number;
+  /** 24h change as a fraction. */
+  riseFallRate?: number;
+}
+
+/**
+ * MEXC contract size (base units per contract) from turnover / (contracts × price). MEXC sizes are
+ * powers of ten (0.0001 BTC, 0.01 ETH, 10 PEPE…), so a value within ±25% of one snaps to it;
+ * anything else is kept as measured. Null when the inputs can't support an estimate.
+ */
+export function estimateContractSize(usd: unknown, contracts: unknown, price: unknown): number | null {
+  const a = Number(usd);
+  const q = Number(contracts);
+  const p = Number(price);
+  if (!(a > 0) || !(q > 0) || !(p > 0) || !Number.isFinite(a * q * p)) return null;
+  const raw = a / (q * p);
+  if (!Number.isFinite(raw) || raw <= 0) return null;
+  const k = Math.round(Math.log10(raw));
+  const pow = k < 0 ? 1 / 10 ** -k : 10 ** k; // 1 / 10^4 is exactly 0.0001; 10 ** -4 is not
+  return Math.abs(raw / pow - 1) <= 0.25 ? pow : raw;
+}
 /**
  * Hard cap on raw trades kept in memory. Trades pushed out of the raw log are not lost to the bias
  * engine: they are folded into 10-second aggregates (see DealCompactor), so 15-minute CVD stays
@@ -87,6 +117,11 @@ export interface ContractSnapshot {
   lastTradeAt: number | null;
   /** REST history + live trades (id-deduplicated, time-ordered, bounded). The drawer windows it to 15m. */
   deals: readonly Trade[];
+  /**
+   * Venue of the REST history: "MEXC", a fallback venue (MEXC REST blocked), or "LIVE" when no
+   * history could be loaded and the drawer runs off the MEXC WebSocket alone. Null while loading.
+   */
+  source: HistorySource | null;
 }
 
 type Obj = Record<string, unknown>;
@@ -112,7 +147,6 @@ export class ContractFeed {
   private abort: AbortController | null = null;
   private flushTimer: ReturnType<typeof setInterval> | null = null;
   private secTimer: ReturnType<typeof setInterval> | null = null;
-  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private min1: Candle[] = [];
   private sec10 = new TradeCandleBuilder(SEC10_MS, SEC10_KEEP, null);
   private sec1 = new TradeCandleBuilder(SEC1_MS, SEC1_KEEP, null);
@@ -124,8 +158,18 @@ export class ContractFeed {
   private lastTradeAt: number | null = null;
   private dirty = false;
   private running = false;
+  /** MEXC contract size: from /api/contract (MEXC source), else estimated from the live stream. */
+  private cs: number | null = null;
+  /** Fallback-venue history (base-coin units) waiting for `cs` before it can be merged. */
+  private pendingBase: ContractDetail | null = null;
+  private pendingTimer: ReturnType<typeof setTimeout> | null = null;
+  private mode: HistorySource | null = null;
 
-  constructor(readonly symbol: string) {
+  constructor(
+    readonly symbol: string,
+    private readonly seed: ContractSeed | null = null,
+  ) {
+    if (seed) this.cs = estimateContractSize(seed.amount24, seed.volume24, seed.lastPrice);
     this.snap = {
       symbol,
       status: "loading",
@@ -138,6 +182,7 @@ export class ContractFeed {
       ws: "connecting",
       lastTradeAt: null,
       deals: [],
+      source: null,
     };
   }
 
@@ -153,7 +198,7 @@ export class ContractFeed {
   start(): void {
     if (this.running) return;
     this.running = true;
-    void this.hydrate(0);
+    void this.hydrate();
     this.offMessage = mexcSocket.addListener((m) => this.onMessage(m));
     this.offStatus = mexcSocket.onStatus((s) => {
       if (this.snap.ws === s) return;
@@ -180,50 +225,183 @@ export class ContractFeed {
     this.abort = null;
     if (this.flushTimer) clearInterval(this.flushTimer);
     if (this.secTimer) clearInterval(this.secTimer);
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.flushTimer = this.secTimer = this.retryTimer = null;
+    if (this.pendingTimer) clearTimeout(this.pendingTimer);
+    this.flushTimer = this.secTimer = this.pendingTimer = null;
   }
 
   private emit() {
     for (const l of this.listeners) l();
   }
 
-  private async hydrate(attempt: number): Promise<void> {
+  /**
+   * Tier 1: /api/contract (MEXC, or the server's venue cascade). 400/404 are definitive. Anything
+   * else (502/503/429/network) goes to tier 2, the same venue cascade run from this browser, and
+   * then tier 3, live-WebSocket-only mode. The drawer never ends in a blocking error for a contract
+   * that may exist.
+   */
+  private async hydrate(): Promise<void> {
     this.abort?.abort();
     const ctrl = new AbortController();
     this.abort = ctrl;
     const timeout = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+    let res: Response | null = null;
+    let body: unknown = null;
     try {
-      const res = await fetch(`/api/contract/${encodeURIComponent(this.symbol)}`, { signal: ctrl.signal });
-      const body: unknown = await res.json().catch(() => null);
-      if (!this.running || ctrl.signal.aborted) return;
-      if (!res.ok) {
-        const msg = isObj(body) && typeof body.error === "string" ? (body as unknown as ApiError) : null;
-        const err: FeedError = {
-          status: res.status,
-          message: msg ? `${msg.error}${msg.detail ? `: ${msg.detail}` : ""}` : `HTTP ${res.status}`,
-        };
-        // 400/404 are final. Retry 5xx with backoff.
-        if (res.status >= 500 && attempt < MAX_FETCH_RETRIES) return this.scheduleRetry(attempt);
-        this.fail(err);
-        return;
-      }
-      if (!isObj(body) || !Array.isArray(body.klines) || !isObj(body.ticker)) {
-        this.fail({ status: 502, message: "Malformed contract payload" });
-        return;
-      }
-      this.applyDetail(body as unknown as ContractDetail);
+      res = await fetch(`/api/contract/${encodeURIComponent(this.symbol)}`, { signal: ctrl.signal });
+      body = await res.json().catch(() => null);
     } catch {
-      if (!this.running) return;
-      if (attempt < MAX_FETCH_RETRIES) return this.scheduleRetry(attempt);
-      this.fail({ status: 0, message: "Network error while loading contract" });
+      res = null; // network error / timeout -> fallback below
     } finally {
       clearTimeout(timeout);
     }
+    if (!this.running || (ctrl.signal.aborted && res !== null)) return;
+
+    if (res && (res.status === 400 || res.status === 404)) {
+      const msg = isObj(body) && typeof body.error === "string" ? (body as unknown as ApiError) : null;
+      this.fail({ status: res.status, message: msg ? `${msg.error}${msg.detail ? `: ${msg.detail}` : ""}` : `HTTP ${res.status}` });
+      return;
+    }
+    if (res?.ok && isObj(body) && Array.isArray(body.klines) && isObj(body.ticker)) {
+      this.accept(body as unknown as ContractDetail);
+      return;
+    }
+    // Tier 2: browser-side venue cascade.
+    const fb = await fetchContractInBrowser(this.symbol, this.seed?.lastPrice ?? null).catch(() => null);
+    if (!this.running) return;
+    if (fb?.detail) {
+      this.accept(fb.detail);
+      return;
+    }
+    // Tier 3: live MEXC WebSocket only.
+    this.goLive();
   }
 
-  private scheduleRetry(attempt: number) {
-    this.retryTimer = setTimeout(() => void this.hydrate(attempt + 1), 1000 * 2 ** attempt);
+  private seedTicker(): ContractTicker | null {
+    const s = this.seed;
+    if (!s || !(s.lastPrice > 0)) return null;
+    return {
+      lastPrice: s.lastPrice,
+      fairPrice: s.lastPrice, // until the first push.ticker
+      indexPrice: s.lastPrice,
+      fundingRate: 0,
+      amount24: s.amount24 ?? 0,
+      volume24: s.volume24 ?? 0,
+      riseFallRate: s.riseFallRate ?? 0,
+      high24Price: s.lastPrice,
+      lower24Price: s.lastPrice,
+      holdVol: 0,
+      timestamp: 0, // any live push.ticker supersedes it
+    };
+  }
+
+  private accept(detail: ContractDetail) {
+    const source = detail.source ?? "MEXC";
+    this.mode = source;
+    if ((detail.volumeUnit ?? "contracts") === "contracts") {
+      if (detail.contractSize) this.cs = detail.contractSize;
+      this.applyDetail({ ...detail, source });
+      return;
+    }
+    // Base-coin history from another venue: show the header now, merge candles/trades once MEXC's
+    // contract size is known (normally the first live push.kline / push.ticker, within ~1s).
+    const seed = this.seed;
+    const ticker: ContractTicker = {
+      ...detail.ticker,
+      // MEXC's own numbers from the main page beat another venue's.
+      ...(seed && seed.lastPrice > 0 ? { lastPrice: seed.lastPrice } : {}),
+      ...(seed?.amount24 ? { amount24: seed.amount24 } : {}),
+      ...(seed?.riseFallRate !== undefined ? { riseFallRate: seed.riseFallRate } : {}),
+    };
+    this.pendingBase = { ...detail, source, ticker };
+    this.snap = { ...this.snap, status: "ready", error: null, source, detail: this.pendingBase, ticker: this.ticker ?? ticker };
+    this.emit();
+    if (this.cs) this.resolvePending();
+    else this.pendingTimer = setTimeout(() => this.resolvePending(), CS_WAIT_MS);
+  }
+
+  /** Converts pending base-unit history into MEXC contracts and merges it. */
+  private resolvePending() {
+    const d = this.pendingBase;
+    if (!d || !this.running) return;
+    this.pendingBase = null;
+    if (this.pendingTimer) clearTimeout(this.pendingTimer);
+    this.pendingTimer = null;
+    // No live stream to learn from within CS_WAIT_MS: keep base units (contract size 1). Nothing
+    // live arrived, so there is nothing to be inconsistent with.
+    const cs = this.cs ?? 1;
+    this.applyDetail({
+      ...d,
+      volumeUnit: "contracts",
+      contractSize: cs,
+      klines: d.klines.map((k) => ({ ...k, vol: k.vol / cs })),
+      trades: d.trades.map((t) => ({ ...t, vol: t.vol / cs })),
+      ticker: { ...d.ticker, volume24: d.ticker.volume24 / cs },
+    });
+  }
+
+  /** Tier 3: no REST history anywhere. Start ready, with an empty chart that the live stream fills. */
+  private goLive() {
+    this.mode = "LIVE";
+    const t = this.ticker ?? this.seedTicker();
+    if (!this.ticker && t) this.ticker = t;
+    const detail: ContractDetail = {
+      symbol: this.symbol,
+      source: "LIVE",
+      volumeUnit: "contracts",
+      baseCoin: baseAsset(this.symbol),
+      contractSize: this.cs,
+      priceScale: null,
+      ticker: t ?? EMPTY_TICKER,
+      klines: [],
+      trades: [],
+      generatedAt: Date.now(),
+    };
+    this.rebucket(this.cs);
+    this.snap = {
+      ...this.snap,
+      status: "ready",
+      error: null,
+      source: "LIVE",
+      detail,
+      ticker: this.ticker,
+      min1: this.min1.slice(),
+      sec10: this.sec10.series.slice(),
+      sec1: this.sec1.series.slice(),
+      deals: this.dealsView(),
+    };
+    this.emit();
+  }
+
+  /** Learns MEXC's contract size from the live stream (fallback / live-only modes). */
+  private observeCs(usd: unknown, contracts: unknown, price: unknown) {
+    if (this.cs || this.mode === "MEXC") return;
+    const cs = estimateContractSize(usd, contracts, price);
+    if (!cs) return;
+    this.cs = cs;
+    if (this.pendingBase) this.resolvePending();
+    else if (this.mode === "LIVE") {
+      this.rebucket(cs);
+      if (this.snap.detail) this.snap = { ...this.snap, detail: { ...this.snap.detail, contractSize: cs } };
+      this.dirty = true;
+    }
+  }
+
+  /** Rebuilds the 10S/1S builders from the trade log with a (newly known) contract size. */
+  private rebucket(cs: number | null) {
+    this.sec10 = new TradeCandleBuilder(SEC10_MS, SEC10_KEEP, cs);
+    this.sec1 = new TradeCandleBuilder(SEC1_MS, SEC1_KEEP, cs);
+    const seedPrice = this.tradeLog[0]?.p ?? this.min1[this.min1.length - 1]?.c ?? this.ticker?.lastPrice ?? 0;
+    if (seedPrice > 0) {
+      this.sec10.seed(seedPrice);
+      this.sec1.seed(seedPrice);
+    }
+    for (const t of this.tradeLog) {
+      this.sec10.addTrade(t);
+      this.sec1.addTrade(t);
+    }
+    const now = Date.now();
+    this.sec10.advance(now);
+    this.sec1.advance(now);
   }
 
   private fail(err: FeedError) {
@@ -284,6 +462,7 @@ export class ContractFeed {
       ...this.snap,
       status: "ready",
       error: null,
+      source: detail.source ?? "MEXC",
       detail,
       ticker: (this.ticker = { ...detail.ticker, ...(this.ticker ?? {}) }),
       min1: this.min1.slice(),
@@ -321,6 +500,8 @@ export class ContractFeed {
         if (c) {
           mergeMin1(this.min1, c);
           this.dirty = true;
+          // After the merge, so pending history resolved by this frame already includes it.
+          this.observeCs(c.a, c.v, c.c);
         }
         break;
       }
@@ -357,6 +538,7 @@ export class ContractFeed {
       case "push.ticker": {
         if (!isObj(msg.data)) break;
         const d = msg.data;
+        this.observeCs(d.amount24, d.volume24, d.lastPrice);
         const prev = this.ticker;
         const POSITIVE = new Set<keyof ContractTicker>(["lastPrice", "fairPrice", "indexPrice", "high24Price", "lower24Price"]);
         const pick = (k: keyof ContractTicker): number | undefined => {
@@ -423,3 +605,17 @@ export class ContractFeed {
     this.emit();
   }
 }
+
+const EMPTY_TICKER: ContractTicker = {
+  lastPrice: 0,
+  fairPrice: 0,
+  indexPrice: 0,
+  fundingRate: 0,
+  amount24: 0,
+  volume24: 0,
+  riseFallRate: 0,
+  high24Price: 0,
+  lower24Price: 0,
+  holdVol: 0,
+  timestamp: 0,
+};

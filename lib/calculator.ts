@@ -20,6 +20,12 @@ export interface SymbolState {
   anchorVolume24: number;
   /** Turnover accrued since the anchor; belongs to the newest (in-progress) candle. */
   liveDelta: number;
+  /**
+   * True while the baseline came from a fallback venue (MEXC REST blocked) and no MEXC WebSocket
+   * tick has confirmed the symbol yet: amount24/volume24/anchors and the turnover in `a` are the
+   * venue's, not MEXC's. Cleared (and the turnover rescaled) by the first MEXC tick.
+   */
+  foreign?: boolean;
 }
 
 /**

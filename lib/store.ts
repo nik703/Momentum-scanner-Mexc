@@ -1,6 +1,6 @@
 import { computeTf, liveDeltaTurnover, rollCandles, type SymbolState } from "./calculator.ts";
 import { MAX_PRICE, priceNum } from "./sanitize.ts";
-import type { BootstrapPayload, BootstrapSymbol, ScannerRow, WsStatus } from "./types.ts";
+import type { BootstrapPayload, BootstrapSource, BootstrapSymbol, ScannerRow, WsStatus } from "./types.ts";
 
 const finiteArr = (a: unknown): a is number[] => Array.isArray(a) && a.every((x) => typeof x === "number" && Number.isFinite(x));
 /** A bootstrap row is used only if every number in it is finite and the series line up. */
@@ -19,6 +19,8 @@ export interface ScannerSnapshot {
   tracked: number;
   lastTickAt: number | null;
   bootstrapAt: number | null;
+  /** Venue of the baseline candles ("MEXC" unless MEXC REST was blocked). */
+  baselineSource: BootstrapSource;
   /** Time of the flush that produced this snapshot (drives NEW-tag expiry). */
   flushedAt: number;
   error: string | null;
@@ -51,6 +53,7 @@ export class ScannerStore {
     tracked: 0,
     lastTickAt: null,
     bootstrapAt: null,
+    baselineSource: "MEXC",
     flushedAt: 0,
     error: null,
   };
@@ -59,6 +62,7 @@ export class ScannerStore {
     lastTickAt: null as number | null,
     bootstrapAt: null as number | null,
     error: null as string | null,
+    source: "MEXC" as BootstrapSource,
   };
 
   subscribe = (fn: () => void) => {
@@ -102,6 +106,9 @@ export class ScannerStore {
   /** Hydrate (first call) or reconcile (subsequent calls) from /api/scanner. */
   applyBootstrap(p: BootstrapPayload) {
     if (this.meta.bootstrapAt && p.generatedAt <= this.meta.bootstrapAt) return; // stale CDN copy
+    // A fallback-venue baseline (MEXC REST blocked): its 24h figures and candle turnover are that
+    // venue's. Each symbol is re-anchored and rescaled to MEXC on its first MEXC WebSocket tick.
+    const foreign = (p.source ?? "MEXC") !== "MEXC";
     const next = new Map<string, SymbolState>();
     for (const s of p.symbols) {
       if (!validBootstrapSymbol(s)) continue;
@@ -121,7 +128,20 @@ export class ScannerStore {
         anchorVolume24: s.volume24,
         liveDelta: 0,
       };
-      if (prev) {
+      if (foreign) {
+        if (prev && !prev.foreign && prev.amount24 > 0 && s.amount24 > 0) {
+          // Already confirmed on MEXC: scale the venue's candle turnover to MEXC's 24h ratio and
+          // anchor on MEXC's own 24h figures, so live deltas stay MEXC-only.
+          const k = prev.amount24 / s.amount24;
+          for (let i = 0; i < st.a.length; i++) st.a[i] *= k;
+          st.anchorAmount24 = prev.amount24;
+          st.anchorVolume24 = prev.volume24;
+        } else {
+          st.amount24 = s.amount24;
+          st.volume24 = s.volume24;
+          st.foreign = true;
+        }
+      } else if (prev && !prev.foreign) {
         st.liveDelta = liveDeltaTurnover(st, {
           amount24: prev.amount24,
           volume24: prev.volume24,
@@ -133,6 +153,7 @@ export class ScannerStore {
     }
     this.syms = next;
     this.meta.bootstrapAt = p.generatedAt;
+    this.meta.source = p.source ?? "MEXC";
     this.meta.error = null;
     this.dirty = true;
     this.flush();
@@ -151,6 +172,19 @@ export class ScannerStore {
         amount24: finiteNonNeg(tk.amount24) ? tk.amount24 : undefined,
         volume24: finiteNonNeg(tk.volume24) ? tk.volume24 : undefined,
       };
+      if (st.foreign) {
+        // First MEXC tick for a fallback-venue symbol: it is listed on MEXC. Rescale the venue's
+        // candle turnover by MEXC/venue 24h turnover and anchor on MEXC's figures.
+        const k = clean.amount24 !== undefined && clean.amount24 > 0 && st.amount24 > 0 ? clean.amount24 / st.amount24 : 1;
+        for (let i = 0; i < st.a.length; i++) st.a[i] *= k;
+        st.price = clean.lastPrice;
+        if (clean.amount24 !== undefined) st.amount24 = st.anchorAmount24 = clean.amount24;
+        if (clean.volume24 !== undefined) st.volume24 = st.anchorVolume24 = clean.volume24;
+        st.liveDelta = 0;
+        st.foreign = false;
+        touched = true;
+        continue;
+      }
       st.price = clean.lastPrice;
       st.liveDelta = liveDeltaTurnover(st, clean);
       if (clean.amount24 !== undefined) st.amount24 = clean.amount24;
@@ -190,7 +224,11 @@ export class ScannerStore {
 
     const rows: ScannerRow[] = [];
     const nextPrev = new Map<string, ScannerRow>();
+    // With a fallback-venue baseline, show only symbols MEXC has confirmed with a live tick, once
+    // ticks are flowing (before the first tick, show the venue's list rather than a blank board).
+    const hideForeign = this.meta.lastTickAt !== null;
     for (const st of this.syms.values()) {
+      if (st.foreign && hideForeign) continue;
       const prev = this.prevRows.get(st.symbol);
       let tickDir: ScannerRow["tickDir"] = prev?.tickDir ?? 0;
       let tickSeq = prev?.tickSeq ?? 0;
@@ -202,6 +240,7 @@ export class ScannerStore {
         symbol: st.symbol,
         price: st.price,
         amount24: st.amount24,
+        volume24: st.foreign ? undefined : st.volume24,
         tickDir,
         tickSeq,
         tf: {
@@ -220,6 +259,7 @@ export class ScannerStore {
       tracked: rows.length,
       lastTickAt: this.meta.lastTickAt,
       bootstrapAt: this.meta.bootstrapAt,
+      baselineSource: this.meta.source,
       flushedAt: now,
       error: this.meta.error,
     };

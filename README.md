@@ -128,7 +128,7 @@ Click any leaderboard row, or look up **any** active MEXC USDT-M contract from t
 
 | Piece | File | Notes |
 | --- | --- | --- |
-| Contract API | `app/api/contract/[symbol]/route.ts` | Accepts `sol`, `SOLUSDT` or `SOL_USDT`. Fetches 60×Min1 klines, the ticker and contract detail (for contract size) in parallel, with one retry each. Returns 400 for malformed input and 404 for unknown or non-USDT contracts. Cached with `s-maxage=5, stale-while-revalidate=10`. |
+| Contract API | `app/api/contract/[symbol]/route.ts` | Accepts only the canonical form (`SOL_USDT`). Fetches 60×Min1 klines, the ticker, contract detail (for contract size) and recent trades in parallel. If MEXC REST fails, falls back to Bybit, Binance, OKX and Gate.io (see [When MEXC REST is blocked](#when-mexc-rest-is-blocked-http-403)). Returns 400 for malformed input and 404 for unknown contracts. Cached with `s-maxage=5, stale-while-revalidate=10`. |
 | Lookup list | `app/api/symbols/route.ts` | Every active `*_USDT` perpetual, cached for 60s. |
 | Live contract feed | `lib/contractFeed.ts` | `sub.kline` (Min1), `sub.deal` (`compress:false`) and `sub.ticker`. Sends `unsub.*` on symbol change or close. |
 | Chart | `components/MicroChart.tsx`, `lib/chartViewport.ts` | Plain `<canvas>`, backing store scaled by DPR, crosshair with OHLCV readout. **1M** = 60 live Min1 candles. **10S** = 10-second candles (up to 90, 15 minutes). **1S** = 1-second candles (up to 180, 3 minutes). Both come from the last 100 REST trades plus live `sub.deal` trades (`compress:false, reduce:false`), deduplicated by trade id. The **Smooth** toggle (`mexc_chart_smooth`, default on) applies to 10S and 1S. It anchors each candle to the previous close so there are no gaps, applies Heikin-Ashi smoothing, and draws bodies at least 3px tall. The live price line, axis tags and OHLCV readout always show the exact market fills, and the readout shows a `SMOOTH` tag while it is on. Zoom shows 10 bars up to the buffer size (60 on 1M, 90 on 10S, 180 on 1S), default 36, using the wheel, pinch, `−`/`+`/`100%` buttons or the `+`/`-` keys. Drag, horizontal scroll or the arrow keys pan into history, and `Live ⇥` or `End` returns to live. In follow mode the newest bar stays in the rightmost slot, 8px from the price scale. While panned, the view stays on the same bars as new ones arrive. The price range and volume scale come from the visible bars only. The **BG Price** watermark (`mexc_chart_bg_price`, default on) is drawn on the canvas after the gridlines and before the volume, candles, price line and crosshair. |
@@ -164,6 +164,43 @@ The net score is the sum of the rounded factors. The regime is the first rule th
 
 - When the 15m turnover is zero, VWAP is treated as equal to the current price. The `max(Σamount, 1)` floor would otherwise make VWAP 0 and score an untraded market +15 bullish.
 - A perfectly flat 15m range gives CLV = 0. The raw formula gives −1.
+
+## When MEXC REST is blocked (HTTP 403)
+
+MEXC's REST API sometimes refuses datacenter IPs (HTTP 403), especially after bursts. The live WebSocket (`wss://contract.mexc.com/edge`) connects from the viewer's own browser and is unaffected, so the app keeps working in three tiers.
+
+**Drawer (`/api/contract/[symbol]` → `lib/server/contractFallback.ts`, `lib/contractHistory.ts`, `lib/clientContractFallback.ts`)**
+
+1. **Server cascade.** The server tries MEXC first, with a 3.5s budget; a 403 is never retried. If that fails it tries Bybit V5, then Binance USD-M, then OKX, then Gate.io, until one returns Min1 candles. Each venue supplies 60 Min1 candles, recent trades and a ticker.
+   - **Instrument names.** Venues are tried as `{BASE}USDT`, `{BASE}-USDT-SWAP` or `{BASE}_USDT`. 1000-prefixed coins are tried both ways, with prices and quantities rescaled (`1000PEPE_USDT` ↔ `PEPE`).
+   - **Units.** Every venue is normalized to base-coin volume and USDT turnover. OKX and Gate trades and candles are converted from contracts using `ctVal` and `quanto_multiplier`.
+   - **Response.** The route returns the usual payload plus `source`, and an `X-History-Source` header. A definitive MEXC "contract not found" (1001) still returns 404.
+2. **Browser cascade.** If `/api/contract` fails (502, 503 or network), the drawer runs the same Bybit → Binance → OKX → Gate waterfall from the viewer's own connection. Venues that refuse datacenter or US IPs usually accept that.
+   - A venue that fails at the network level is skipped for the rest of the session.
+   - Gate's "listed?" check uses the cached contract list, because its 404 has no CORS header.
+3. **Live WebSocket only.** If no venue lists the coin (a MEXC-only micro-cap), the drawer still opens with no error.
+   - The header is seeded from the main page's snapshot: last price, 24h turnover and contract volume, and 24h change. Mark and index show the last price until the first `push.ticker`.
+   - The chart, 10S/1S candles and bias bar build up from `push.kline` and `push.deal`.
+
+**Source tag.** A 10px monospace tag in the drawer header shows where the history came from: `HIST: MEXC`, `HIST: BYBIT`, `HIST: BINANCE`, `HIST: OKX`, `HIST: GATE`, or `MEXC LIVE ONLY` in amber. On narrow screens the `Perp` badge yields its slot to it.
+
+**Contract units.** MEXC counts trade and candle volume in contracts. Fallback history arrives in base-coin units and is converted once MEXC's contract size is known.
+- The size is `turnover ÷ (contracts × price)` from the first live `push.kline` or `push.ticker`, or from the main-page seed.
+- It snaps to a power of ten, which is how MEXC sizes contracts (0.0001 BTC, 0.01 ETH, 10 PEPE).
+- Until then (about a second) only the header shows. CVD, 10S/1S turnover and the bias pace then stay consistent between history and live data.
+
+**Scanner (`/api/scanner` → `lib/server/scannerFallback.ts`).** If MEXC fails, a MEXC snapshot less than 3 minutes old is served first (marked stale). Otherwise the baseline Min5 candles come from Binance, then Bybit, then OKX, then Gate.io. Each venue's 150 most liquid USDT perpetuals are mapped onto MEXC names, and the payload is tagged with `source`. The client then:
+- hides symbols that MEXC never ticks;
+- on each symbol's first MEXC tick, rescales the venue's candle turnover by the ratio of MEXC to venue 24h turnover, and re-anchors on MEXC's own 24h figures, so Vol % never mixes two venues' volume;
+- shows `BASELINE {VENUE}` in the status bar.
+
+OKX and Gate run at concurrency 6 to respect their roughly 20 requests/s limits.
+
+**Lookup list (`/api/symbols`).** If MEXC's list is unavailable, the list comes from the first venue that answers (`X-Universe-Source`). It is used for display only. The contract route's allowlist stays MEXC-only.
+
+**Regions.** All three API routes set `preferredRegion = ["arn1", "fra1", "lhr1"]` (Stockholm, Frankfurt, London), because Binance Futures and Bybit refuse US IPs (HTTP 451 and a CloudFront 403).
+
+MEXC requests identify themselves honestly: `Accept: application/json, text/plain, */*` and the runtime's default User-Agent. The app does not imitate a browser to get past a block. Resilience comes from the fallbacks.
 
 ## Cross-exchange data sources
 
@@ -253,7 +290,7 @@ A legend pill appears in the chart corner, and the OHLCV readout adds `L-Liq` / 
 **HTTP headers** (`next.config.ts`, every route):
 - A strict CSP:
   - `default-src 'self'`.
-  - `connect-src` lists only the endpoints the browser actually uses: MEXC's WebSocket plus the 9 data sources' WebSocket hosts and 3 contract-metadata REST hosts (`www.okx.com`, `api.gateio.ws`, `openapi.blofin.com`).
+  - `connect-src` lists only the endpoints the browser actually uses: MEXC's WebSocket, the 9 data sources' WebSocket hosts, and the REST hosts used for contract metadata and the drawer's browser fallback (`www.okx.com`, `api.gateio.ws`, `openapi.blofin.com`, `api.bybit.com`, `fapi.binance.com`).
   - `'unsafe-inline'` is allowed for scripts and styles, because Next streams inline bootstrap scripts.
   - `'unsafe-eval'` is allowed only under `next dev`.
   - `object-src 'none'` and `frame-ancestors 'none'`.
