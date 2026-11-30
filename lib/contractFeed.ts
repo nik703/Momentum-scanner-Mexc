@@ -21,8 +21,6 @@ import type { ApiError, Candle, ContractDetail, ContractTicker, HistorySource } 
 const FLUSH_MS = 250;
 const FETCH_TIMEOUT_MS = 15_000;
 const VENUES: ReadonlySet<string> = new Set(VENUE_ORDER);
-/** Fallback history waits at most this long for MEXC's contract size from the live stream. */
-const CS_WAIT_MS = 4_000;
 
 /** What the main page already knows about a contract (scanner row / lookup list). Seeds the drawer. */
 export interface ContractSeed {
@@ -162,9 +160,12 @@ export class ContractFeed {
   private running = false;
   /** MEXC contract size: from /api/contract (MEXC source), else estimated from the live stream. */
   private cs: number | null = null;
-  /** Fallback-venue history (base-coin units) waiting for `cs` before it can be merged. */
-  private pendingBase: ContractDetail | null = null;
-  private pendingTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Fallback-venue history in base-coin units, kept so it can be re-applied once `cs` is known. */
+  private baseDetail: ContractDetail | null = null;
+  /** True while fallback history is shown with a provisional contract size of 1 (cs not yet learned). */
+  private provisional = false;
+  /** Minutes that came from push.kline (only these may override REST candles on (re)hydration). */
+  private liveMinutes = new Set<number>();
   private mode: HistorySource | null = null;
 
   constructor(
@@ -227,8 +228,7 @@ export class ContractFeed {
     this.abort = null;
     if (this.flushTimer) clearInterval(this.flushTimer);
     if (this.secTimer) clearInterval(this.secTimer);
-    if (this.pendingTimer) clearTimeout(this.pendingTimer);
-    this.flushTimer = this.secTimer = this.pendingTimer = null;
+    this.flushTimer = this.secTimer = null;
   }
 
   private emit() {
@@ -324,23 +324,20 @@ export class ContractFeed {
       ...(seed?.amount24 ? { amount24: seed.amount24 } : {}),
       ...(seed?.riseFallRate !== undefined ? { riseFallRate: seed.riseFallRate } : {}),
     };
-    this.pendingBase = { ...detail, source, ticker };
-    this.snap = { ...this.snap, status: "ready", error: null, source, detail: this.pendingBase, ticker: this.ticker ?? ticker };
-    this.emit();
-    if (this.cs) this.resolvePending();
-    else this.pendingTimer = setTimeout(() => this.resolvePending(), CS_WAIT_MS);
+    this.baseDetail = { ...detail, source, ticker };
+    this.applyBase();
   }
 
-  /** Converts pending base-unit history into MEXC contracts and merges it. */
-  private resolvePending() {
-    const d = this.pendingBase;
+  /**
+   * Applies the base-unit fallback history in MEXC contracts. Until MEXC's contract size is learned
+   * from the live stream (~1s) it is applied provisionally with a size of 1, so the chart and the
+   * 10S/1S candles are populated immediately. It is re-applied once the real size is known.
+   */
+  private applyBase() {
+    const d = this.baseDetail;
     if (!d || !this.running) return;
-    this.pendingBase = null;
-    if (this.pendingTimer) clearTimeout(this.pendingTimer);
-    this.pendingTimer = null;
-    // No live stream to learn from within CS_WAIT_MS: keep base units (contract size 1). Nothing
-    // live arrived, so there is nothing to be inconsistent with.
     const cs = this.cs ?? 1;
+    this.provisional = this.cs === null;
     this.applyDetail({
       ...d,
       volumeUnit: "contracts",
@@ -390,7 +387,7 @@ export class ContractFeed {
     const cs = estimateContractSize(usd, contracts, price);
     if (!cs) return;
     this.cs = cs;
-    if (this.pendingBase) this.resolvePending();
+    if (this.baseDetail && this.provisional) this.applyBase();
     else if (this.mode === "LIVE") {
       this.rebucket(cs);
       if (this.snap.detail) this.snap = { ...this.snap, detail: { ...this.snap.detail, contractSize: cs } };
@@ -431,7 +428,7 @@ export class ContractFeed {
     const live = this.min1;
     const base = detail.klines.map(fromContractKline);
     const lastBase = base[base.length - 1]?.t ?? 0;
-    for (const c of live) if (c.t >= lastBase) mergeMin1(base, c);
+    for (const c of live) if (c.t >= lastBase && this.liveMinutes.has(c.t)) mergeMin1(base, c);
     this.min1 = base;
 
     // REST trade history + any live trades received before hydration -> one deduplicated log,
@@ -511,8 +508,10 @@ export class ContractFeed {
         const c = parseKlinePush(msg.data);
         if (c) {
           mergeMin1(this.min1, c);
+          this.liveMinutes.add(c.t);
+          if (this.liveMinutes.size > 240) this.liveMinutes = new Set([...this.liveMinutes].slice(-120));
           this.dirty = true;
-          // After the merge, so pending history resolved by this frame already includes it.
+          // After the merge, so history re-applied by this frame already includes it.
           this.observeCs(c.a, c.v, c.c);
         }
         break;

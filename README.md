@@ -187,7 +187,7 @@ MEXC's REST API sometimes refuses datacenter IPs (HTTP 403), especially after bu
 **Contract units.** MEXC counts trade and candle volume in contracts. Fallback history arrives in base-coin units and is converted once MEXC's contract size is known.
 - The size is `turnover ÷ (contracts × price)` from the first live `push.kline` or `push.ticker`, or from the main-page seed.
 - It snaps to a power of ten, which is how MEXC sizes contracts (0.0001 BTC, 0.01 ETH, 10 PEPE).
-- Until then (about a second) only the header shows. CVD, 10S/1S turnover and the bias pace then stay consistent between history and live data.
+- Until then (about a second), the history is applied immediately with a provisional size of 1, so the chart and the 10S/1S candles open populated. It is re-applied in MEXC contracts once the size is known. CVD, 10S/1S turnover and the bias pace then stay consistent between history and live data.
 
 **Scanner (`/api/scanner` → `lib/server/scannerFallback.ts`).** If MEXC fails, a MEXC snapshot less than 3 minutes old is served first (marked stale). Otherwise the baseline Min5 candles come from Binance, then Bybit, then OKX, then Gate.io. Each venue's 150 most liquid USDT perpetuals are mapped onto MEXC names, and the payload is tagged with `source`. The client then:
 - hides symbols that MEXC never ticks;
