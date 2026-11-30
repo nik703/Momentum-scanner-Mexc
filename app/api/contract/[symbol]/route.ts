@@ -75,7 +75,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ symbol: string 
     }
     console.warn(`[api/contract] ${symbol}: no REST history anywhere (${summarizeAttempts(r.attempts)})`);
     return Response.json(
-      { error: "History unavailable", detail: summarizeAttempts(r.attempts), live: true },
+      // `attempts` lets the browser skip venues the server already found don't list this coin.
+      { error: "History unavailable", detail: summarizeAttempts(r.attempts), live: true, attempts: r.attempts.map(({ source, outcome }) => ({ source, outcome })) },
       { status: 503, headers: { "Cache-Control": "no-store" } },
     );
   } catch (err) {

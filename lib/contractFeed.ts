@@ -14,11 +14,13 @@ import { mexcSocket, type MexcMessage } from "./mexcSocket.ts";
 import type { SocketStatus } from "./reconnectingSocket.ts";
 import { MAX_PRICE, saneTs } from "./sanitize.ts";
 import { fetchContractInBrowser } from "./clientContractFallback.ts";
+import { VENUE_ORDER, type VenueId } from "./contractHistory.ts";
 import { baseAsset } from "./symbol.ts";
 import type { ApiError, Candle, ContractDetail, ContractTicker, HistorySource } from "./types.ts";
 
 const FLUSH_MS = 250;
 const FETCH_TIMEOUT_MS = 15_000;
+const VENUES: ReadonlySet<string> = new Set(VENUE_ORDER);
 /** Fallback history waits at most this long for MEXC's contract size from the live stream. */
 const CS_WAIT_MS = 4_000;
 
@@ -265,8 +267,18 @@ export class ContractFeed {
       this.accept(body as unknown as ContractDetail);
       return;
     }
-    // Tier 2: browser-side venue cascade.
-    const fb = await fetchContractInBrowser(this.symbol, this.seed?.lastPrice ?? null).catch(() => null);
+    // Tier 2: browser-side venue cascade, skipping venues the server already found don't list it.
+    const serverUnlisted =
+      isObj(body) && Array.isArray(body.attempts)
+        ? body.attempts.flatMap((a) =>
+            isObj(a) && a.outcome === "unlisted" && typeof a.source === "string" && VENUES.has(a.source) ? [a.source as VenueId] : [],
+          )
+        : [];
+    if (serverUnlisted.length === VENUES.size) {
+      this.goLive(); // every venue answered "not listed": nothing the browser can add
+      return;
+    }
+    const fb = await fetchContractInBrowser(this.symbol, this.seed?.lastPrice ?? null, serverUnlisted).catch(() => null);
     if (!this.running) return;
     if (fb?.detail) {
       this.accept(fb.detail);

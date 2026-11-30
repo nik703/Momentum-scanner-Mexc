@@ -31,11 +31,19 @@ export interface ClientFallbackResult {
   attempts: Attempt[];
 }
 
-export async function fetchContractInBrowser(symbol: string, priceHint: number | null = null): Promise<ClientFallbackResult> {
+/**
+ * @param serverUnlisted venues the server's cascade already found definitively don't list this coin
+ *   (from the 503 body). Asking them again from the browser can't change the answer.
+ */
+export async function fetchContractInBrowser(
+  symbol: string,
+  priceHint: number | null = null,
+  serverUnlisted: readonly VenueId[] = [],
+): Promise<ClientFallbackResult> {
   const { history, attempts } = await fetchVenueHistory(symbol, {
     fetchJson: browserFetchJson,
     priceHint,
-    skip: blockedThisSession,
+    skip: new Set([...blockedThisSession, ...serverUnlisted]),
     // Gate's per-contract 404 has no CORS header; the cached full contract list answers "listed?" cleanly.
     gateMultiplier: (contract) => loadGateMultiplier(contract.replace(/_USDT$/, "")),
   });
