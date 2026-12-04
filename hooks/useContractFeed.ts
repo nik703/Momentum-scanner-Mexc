@@ -9,8 +9,11 @@ import { ContractFeed, type ContractSeed, type ContractSnapshot } from "@/lib/co
  * which sends unsub.kline / unsub.deal / unsub.ticker before closing the socket.
  * `seed` (the main page's snapshot of this contract) is read once: the drawer is keyed by symbol,
  * so a new symbol always mounts a new feed.
+ *
+ * Returns the 250ms React snapshot (bias, tape, readouts) and the feed itself, whose onTick/live
+ * fast path lets the chart canvas and the header price repaint on the very next animation frame.
  */
-export function useContractFeed(symbol: string, seed: ContractSeed | null = null): ContractSnapshot {
+export function useContractFeed(symbol: string, seed: ContractSeed | null = null): [ContractSnapshot, ContractFeed] {
   const [feed] = useState(() => new ContractFeed(symbol, seed));
 
   useEffect(() => {
@@ -18,5 +21,5 @@ export function useContractFeed(symbol: string, seed: ContractSeed | null = null
     return () => feed.stop();
   }, [feed]);
 
-  return useSyncExternalStore(feed.subscribe, feed.getSnapshot, feed.getSnapshot);
+  return [useSyncExternalStore(feed.subscribe, feed.getSnapshot, feed.getSnapshot), feed];
 }

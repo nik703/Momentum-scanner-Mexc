@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useScanner } from "@/hooks/useScanner";
-import { migrateLegacyAudio, useAudioVolume } from "@/hooks/useAppSettings";
+import { migrateLegacyAudio, migrateLegacyLeaderboardLimit, useAudioVolume, useLeaderboardLimit } from "@/hooks/useAppSettings";
 import { prefetchUniverse, universeItem } from "@/hooks/useContractUniverse";
 import type { ContractSeed } from "@/lib/contractFeed";
 import { useLeaderboardAlerts } from "@/hooks/useLeaderboardAlerts";
@@ -14,10 +14,8 @@ import { LeaderboardTable, type BoardRow } from "./LeaderboardTable";
 import { StatusBar } from "./StatusBar";
 import {
   MIN_VOLUMES,
-  ROW_LIMITS,
   TerminalHeader,
   type MinVolume,
-  type RowLimit,
   type Theme,
 } from "./TerminalHeader";
 import { Badge } from "./ui/primitives";
@@ -25,7 +23,10 @@ import { Badge } from "./ui/primitives";
 const THEMES = ["dark", "light"] as const satisfies readonly Theme[];
 // One-time: carry an explicit old "Ping: OFF" over to a muted volume. Runs at module load, before
 // any component reads the persisted volume.
-if (typeof window !== "undefined") migrateLegacyAudio();
+if (typeof window !== "undefined") {
+  migrateLegacyAudio();
+  migrateLegacyLeaderboardLimit();
+}
 
 function normalize(q: string): string {
   return q.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -45,7 +46,7 @@ function focusVisibleSearch(): void {
 export function Scanner() {
   const [tf, setTf] = usePersistentState<Timeframe>("mx-tf", "15M", TIMEFRAMES);
   const [minVol, setMinVol] = usePersistentState<MinVolume>("mx-minvol", "0", MIN_VOLUMES);
-  const [limit, setLimit] = usePersistentState<RowLimit>("mx-limit", "25", ROW_LIMITS);
+  const [limit] = useLeaderboardLimit();
   const [theme, setTheme] = usePersistentState<Theme>("mx-theme", "dark", THEMES);
   const { volume, auditionVolume } = useAudioVolume();
   const [query, setQuery] = useState("");
@@ -57,7 +58,7 @@ export function Scanner() {
   // Freeze every leaderboard input while focused, so the hidden or stale boards never re-sort or
   // re-render (search typing, filter clicks and store snapshots included). React's "adjust state
   // during render" pattern: no effects, no refs.
-  type BoardInputs = { rows: typeof snap.rows; tf: Timeframe; minVol: MinVolume; query: string; limit: RowLimit };
+  type BoardInputs = { rows: typeof snap.rows; tf: Timeframe; minVol: MinVolume; query: string; limit: number };
   const [frozen, setFrozen] = useState<BoardInputs | null>(null);
   if (inspect && !frozen) setFrozen({ rows: snap.rows, tf, minVol, query, limit });
   if (!inspect && frozen) setFrozen(null);
@@ -172,7 +173,7 @@ export function Scanner() {
   // Search and row count only change what is shown. Ranks stay the same.
   const view = useMemo(() => {
     const q = normalize(board.query);
-    const n = board.limit === "all" ? Number.POSITIVE_INFINITY : Number(board.limit);
+    const n = board.limit; // 20..50, applied to both boards
     const pick = (rows: BoardRow[]) => {
       const out: BoardRow[] = [];
       for (const r of rows) {
@@ -194,8 +195,6 @@ export function Scanner() {
         onTimeframe={setTf}
         minVolume={minVol}
         onMinVolume={setMinVol}
-        limit={limit}
-        onLimit={setLimit}
         query={query}
         onQuery={setQuery}
         theme={theme}

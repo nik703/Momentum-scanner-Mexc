@@ -11,15 +11,14 @@ export interface LiqBucket {
 /**
  * Sums liquidation USD per candle bucket, using the same floor as the candles themselves:
  * bucket = Math.floor(ts / bucketMs) * bucketMs. Events are deduplicated by id (the rolling
- * window and the session tape overlap), TAKER_FLOW events are excluded, and non-finite or
+ * window and the session tape overlap), and non-finite or
  * non-positive sizes are ignored.
  */
 export function bucketLiquidations(events: Iterable<LiqEvent>, bucketMs: number): Map<number, LiqBucket> {
   const out = new Map<number, LiqBucket>();
   const seen = new Set<string>();
   for (const e of events) {
-    // Forced liquidations only: BloFin taker flow shares the tape but never draws chart bars.
-    if (e.kind === "TAKER_FLOW" || seen.has(e.id)) continue;
+    if (seen.has(e.id)) continue;
     seen.add(e.id);
     if (!(e.usd > 0) || !Number.isFinite(e.usd) || !Number.isFinite(e.ts)) continue;
     const t = Math.floor(e.ts / bucketMs) * bucketMs;

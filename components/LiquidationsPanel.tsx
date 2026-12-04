@@ -15,14 +15,12 @@ function hms(ts: number): string {
 
 const TapeRow = memo(function TapeRow({ e }: { e: LiqEvent }) {
   const long = e.side === "LONG";
-  const flow = e.kind === "TAKER_FLOW";
-  const label = flow ? (long ? "SELL FLOW" : "BUY FLOW") : long ? "LONG LIQ" : "SHORT LIQ";
+  const label = long ? "LONG LIQ" : "SHORT LIQ";
   return (
     <div
       role="row"
       className="grid h-8 grid-cols-[2.6rem_4.6rem_minmax(0,1fr)_minmax(0,1fr)_3.9rem] items-center gap-x-2 border-b border-line px-2 text-[11px] last:border-b-0 sm:px-3"
-      title={`${SOURCE_BY_CODE[e.exchange]?.label ?? e.exchange} · ${e.instrument}${flow ? " · public taker fill (not a liquidation)" : ""}`}
-      data-kind={e.kind}
+      title={`${SOURCE_BY_CODE[e.exchange]?.label ?? e.exchange} · ${e.instrument}`}
     >
       <span role="cell" className="num rounded-[2px] border border-line px-1 text-center text-[9.5px] text-fg-2">
         {e.exchange}
@@ -31,8 +29,8 @@ const TapeRow = memo(function TapeRow({ e }: { e: LiqEvent }) {
         role="cell"
         className={cx(
           "num whitespace-nowrap text-[10.5px]",
-          // Taker flow is set apart from forced liquidations: regular weight, muted tone.
-          flow ? "font-normal text-fg-2" : cx("font-semibold", long ? "text-loss" : "text-gain"),
+          "font-semibold",
+          long ? "text-loss" : "text-gain",
         )}
       >
         {label}
@@ -67,7 +65,7 @@ export function LiquidationsPanel({ snap, onOpenSources }: { snap: LiquidationSn
           type="button"
           onClick={onOpenSources}
           data-testid="liq-sources"
-          aria-label={`Data sources: ${snap.enabled.length} of ${SOURCE_IDS.length} enabled. Open settings`}
+          aria-label={`Liquidation sources: ${snap.enabled.length} of ${SOURCE_IDS.length} enabled. Open settings`}
           title="Manage data sources (Settings)"
           className="num inline-flex h-6 shrink-0 items-center rounded-[3px] border border-line px-1.5 text-[10.5px] text-fg-2 tabular-nums hover:bg-row-hover hover:text-fg"
         >
@@ -104,7 +102,7 @@ export function LiquidationsPanel({ snap, onOpenSources }: { snap: LiquidationSn
         {snap.tape.length === 0 ? (
           <p className="px-3 py-5 text-center text-[11px] text-fg-3">
             {snap.enabled.length === 0
-              ? "All data sources are off. Enable them under Sources."
+              ? "All liquidation sources are off. Enable them under Sources."
               : `Waiting for ${snap.base} liquidations on ${snap.enabled.length} source${snap.enabled.length === 1 ? "" : "s"}. Session started; events stream live.`}
           </p>
         ) : (
@@ -116,7 +114,7 @@ export function LiquidationsPanel({ snap, onOpenSources }: { snap: LiquidationSn
           Session {snap.session.count} · L {fmtUsd(snap.session.longUsd)} · S {fmtUsd(snap.session.shortUsd)}
         </span>
         <span>
-          {snap.flowCount > 0 && <>Flow {snap.flowCount} · </>}15M n={w.count}
+15M n={w.count}
         </span>
       </footer>
     </section>

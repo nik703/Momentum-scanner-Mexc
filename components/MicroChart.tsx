@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -24,13 +25,22 @@ import {
   zoomBars,
 } from "@/lib/chartViewport";
 import { buildDisplayCandles } from "@/lib/candles";
-import { bucketLiquidations, liqBarLayout, TF_BUCKET_MS } from "@/lib/liqBuckets";
+import { bucketLiquidations, liqBarLayout, TF_BUCKET_MS, type LiqBucket } from "@/lib/liqBuckets";
+import type { LiveView } from "@/lib/contractFeed";
 import type { LiqEvent } from "@/lib/liquidations";
 import { fmtPrice, fmtUsd } from "@/lib/format";
 import type { Candle } from "@/lib/types";
 import { cx } from "./ui/primitives";
 
 export type ChartTimeframe = "1M" | "10S" | "1S";
+
+/** What the chart needs from a live feed (lib/contractFeed.ts ContractFeed implements it). */
+export interface LiveCandleSource {
+  onTick: (fn: () => void) => () => void;
+  live: () => LiveView;
+}
+
+const EMPTY: readonly Candle[] = [];
 
 const AXIS_MIN_W = 48; // right price axis: sized to its widest label, within these bounds
 const AXIS_MAX_W = 96;
@@ -156,90 +166,37 @@ function ToolButton({
   );
 }
 
-export function MicroChart({
-  candles,
-  timeframe,
-  height = 240,
-  emptyLabel,
-  title,
-  timeframeControl,
-  livePrice,
-  formatPrice = fmtPrice,
-  bgPrice = true,
-  smooth = true,
-  liqOverlay = false,
-  liquidations,
-}: {
+interface PaintInput {
   candles: readonly Candle[];
+  display: readonly Candle[];
+  smoothActive: boolean;
+  liqByBucket: ReadonlyMap<number, LiqBucket> | null;
   timeframe: ChartTimeframe;
-  height?: number;
   emptyLabel: string;
-  /** Left side of the toolbar strip, e.g. "1-minute · last 60m". */
-  title?: ReactNode;
-  /** The 1M / 1S selector, rendered in the toolbar alongside the zoom controls. */
-  timeframeControl?: ReactNode;
-  /** Live last price for the background watermark (falls back to the newest close). */
-  livePrice?: number | null;
-  /** Shared price formatter (same decimals as the drawer's price strip). */
-  formatPrice?: (p: number) => string;
-  /** Background price watermark (setting lives in the drawer's cog). */
-  bgPrice?: boolean;
-  /** Smooth candles on 10S/1S (setting lives in the drawer's cog). */
-  smooth?: boolean;
-  /** Draw liquidation bars over the volume bars (setting lives in the drawer's cog). */
-  liqOverlay?: boolean;
-  /** Cross-exchange liquidation events for this coin (rolling window + session tape; duplicates are fine). */
-  liquidations?: readonly LiqEvent[];
-}) {
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const hoverRef = useRef<{ x: number; y: number } | null>(null);
-  const sizeRef = useRef({ w: 0, h: height, dpr: 1 });
-  const frame = useRef<number | null>(null);
-  const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const gesture = useRef<Gesture>({ kind: "none" });
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  // Axis width measured during draw (canvas text metrics). Kept in state so the Live pill and
-  // the pointer math line up with the drawn plot. Only updated when it actually changes.
-  const [axisW, setAxisW] = useState(58);
-  const [views, setViews] = useState<Record<ChartTimeframe, ViewState>>({
-    "1M": { bars: DEFAULT_BARS, anchorT: null },
-    "10S": { bars: DEFAULT_BARS, anchorT: null },
-    "1S": { bars: DEFAULT_BARS, anchorT: null },
-  });
-  // Smoothing targets the fast trade-built charts. 1M candles are exchange OHLC and stay raw.
-  const smoothActive = smooth && timeframe !== "1M";
-  // What gets DRAWN. Prices, the live line, axis tags and the crosshair readout stay on raw `candles`.
-  const display = useMemo(() => buildDisplayCandles(candles, smoothActive), [candles, smoothActive]);
-  // Liquidations summed per candle bucket, using the same floor as this timeframe's candles.
-  const liqByBucket = useMemo(
-    () => (liqOverlay && liquidations?.length ? bucketLiquidations(liquidations, TF_BUCKET_MS[timeframe]) : null),
-    [liqOverlay, liquidations, timeframe],
-  );
+  visibleBars: number;
+  rightOffset: number;
+  watermarkText: string;
+  formatPrice: (p: number) => string;
+  axisW: number;
+}
 
-  // ---- derived viewport (render scope: plain values, no refs) ----
-  const capacity = capacityFor(timeframe);
-  const view = views[timeframe];
-  const visibleBars = clampBars(view.bars, capacity);
-  const times = candles.map((c) => c.t);
-  const rightOffset = resolveOffset(times, view.anchorT, visibleBars);
+/**
+ * One full canvas frame. Pure with respect to React: everything it needs arrives as arguments, so
+ * it can run straight from a requestAnimationFrame callback on every live tick.
+ */
+function paintChart(
+  canvas: HTMLCanvasElement,
+  size: { w: number; h: number; dpr: number },
+  inp: PaintInput,
+  hover: { x: number; y: number } | null,
+  onAxis: (w: number) => void,
+): void {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const { w, h, dpr } = size;
+  if (w <= 0 || h <= 0) return;
+  const { candles, display, smoothActive, liqByBucket, timeframe, emptyLabel, visibleBars, rightOffset, watermarkText, formatPrice, axisW } = inp;
   const n = candles.length;
-  const zoomPct = Math.round((DEFAULT_BARS / visibleBars) * 100);
-  const watermarkPrice = livePrice ?? candles[n - 1]?.c ?? null;
-  const watermarkText = bgPrice && watermarkPrice !== null && watermarkPrice > 0 ? formatPrice(watermarkPrice) : "";
-
-  const setView = useCallback(
-    (fn: (v: ViewState) => ViewState) => setViews((all) => ({ ...all, [timeframe]: fn(all[timeframe]) })),
-    [timeframe],
-  );
-
-  const draw = useCallback(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    const { w, h, dpr } = sizeRef.current;
-    if (w <= 0 || h <= 0) return;
 
     const pal = readPalette(canvas);
     const font = (px: number, weight = 400) => `${weight} ${px}px ${pal.mono}`;
@@ -267,7 +224,7 @@ export function MicroChart({
       for (const l of labels) measuredAxis = Math.max(measuredAxis, ctx.measureText(l).width + AXIS_PAD);
     }
     const AXIS_W = Math.min(AXIS_MAX_W, Math.ceil(measuredAxis));
-    if (AXIS_W !== axisW) setAxisW(AXIS_W);
+    onAxis(AXIS_W);
     const axisX = Math.max(10, w - AXIS_W); // left edge of the price scale
     const plotW = Math.max(10, axisX - RIGHT_MARGIN_PX); // candle slots end 8px before the axis
     const plotH = h - TIME_H;
@@ -474,7 +431,7 @@ export function MicroChart({
     ctx.fillText(vmax > 0 ? (useTurnover ? fmtUsd(vmax) : `${compactNum(vmax)} ct`) : "—", axisX + 5, priceH + GAP + 20);
 
     // 7) Crosshair (topmost)
-    const hv = hoverRef.current;
+    const hv = hover;
     if (hv && hv.y >= 0 && hv.y <= plotH) {
       const idx = indexAtX(vp, hv.x);
       if (idx >= 0) {
@@ -500,22 +457,188 @@ export function MicroChart({
         }
       }
     }
-  }, [candles, display, smoothActive, liqByBucket, n, timeframe, emptyLabel, visibleBars, rightOffset, watermarkText, formatPrice, axisW]);
+}
 
-  // The latest draw lives in a ref so `schedule` stays stable; resize/observer effects don't re-run on ticks.
-  const drawRef = useRef(draw);
-  const schedule = useCallback(() => {
-    if (frame.current !== null) return;
-    frame.current = requestAnimationFrame(() => {
-      frame.current = null;
-      try {
-        drawRef.current();
-      } catch (e) {
-        // A bad frame must not kill the render loop; the next data update redraws from scratch.
-        if (process.env.NODE_ENV !== "production") console.warn("[MicroChart] draw failed", e);
-      }
-    });
+export function MicroChart({
+  candles,
+  timeframe,
+  height = 240,
+  emptyLabel,
+  title,
+  timeframeControl,
+  livePrice,
+  formatPrice = fmtPrice,
+  bgPrice = true,
+  smooth = true,
+  liqOverlay = false,
+  liquidations,
+  live,
+}: {
+  candles: readonly Candle[];
+  timeframe: ChartTimeframe;
+  height?: number;
+  emptyLabel: string;
+  /** Left side of the toolbar strip, e.g. "1-minute · last 60m". */
+  title?: ReactNode;
+  /** The 1M / 1S selector, rendered in the toolbar alongside the zoom controls. */
+  timeframeControl?: ReactNode;
+  /** Live last price for the background watermark (falls back to the newest close). */
+  livePrice?: number | null;
+  /** Shared price formatter (same decimals as the drawer's price strip). */
+  formatPrice?: (p: number) => string;
+  /** Background price watermark (setting lives in the drawer's cog). */
+  bgPrice?: boolean;
+  /** Smooth candles on 10S/1S (setting lives in the drawer's cog). */
+  smooth?: boolean;
+  /** Draw liquidation bars over the volume bars (setting lives in the drawer's cog). */
+  liqOverlay?: boolean;
+  /** Cross-exchange liquidation events for this coin (rolling window + session tape; duplicates are fine). */
+  liquidations?: readonly LiqEvent[];
+  /**
+   * Live feed fast path. When given, the canvas reads the feed's own 1M / 10S / 1S buffers and
+   * repaints on the next animation frame after every tick, independently of React renders.
+   */
+  live?: LiveCandleSource | null;
+}) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const hoverRef = useRef<{ x: number; y: number } | null>(null);
+  const sizeRef = useRef({ w: 0, h: height, dpr: 1 });
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const gesture = useRef<Gesture>({ kind: "none" });
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  // Axis width measured during draw (canvas text metrics). Kept in state so the Live pill and
+  // the pointer math line up with the drawn plot. Only updated when it actually changes.
+  const [axisW, setAxisW] = useState(58);
+  const [views, setViews] = useState<Record<ChartTimeframe, ViewState>>({
+    "1M": { bars: DEFAULT_BARS, anchorT: null },
+    "10S": { bars: DEFAULT_BARS, anchorT: null },
+    "1S": { bars: DEFAULT_BARS, anchorT: null },
+  });
+  // Smoothing targets the fast trade-built charts. 1M candles are exchange OHLC and stay raw.
+  const smoothActive = smooth && timeframe !== "1M";
+  // Liquidations summed per candle bucket, using the same floor as this timeframe's candles.
+  const liqByBucket = useMemo(
+    () => (liqOverlay && liquidations?.length ? bucketLiquidations(liquidations, TF_BUCKET_MS[timeframe]) : null),
+    [liqOverlay, liquidations, timeframe],
+  );
+
+  // ---- derived viewport (render scope: plain values, no refs) ----
+  const capacity = capacityFor(timeframe);
+  const view = views[timeframe];
+  const visibleBars = clampBars(view.bars, capacity);
+  const times = candles.map((c) => c.t);
+  const rightOffset = resolveOffset(times, view.anchorT, visibleBars);
+  const n = candles.length;
+  const zoomPct = Math.round((DEFAULT_BARS / visibleBars) * 100);
+
+  const setView = useCallback(
+    (fn: (v: ViewState) => ViewState) => setViews((all) => ({ ...all, [timeframe]: fn(all[timeframe]) })),
+    [timeframe],
+  );
+
+  // ---- Tick-to-canvas engine ----
+  // Everything the frame needs lives in refs, so a live tick repaints the canvas on the next
+  // animation frame without a React render. React renders (every 250ms flush, zoom, pan, settings)
+  // only refresh these refs and schedule the same frame.
+  const candles1mRef = useRef<readonly Candle[]>(timeframe === "1M" ? candles : EMPTY);
+  const candles10sRef = useRef<readonly Candle[]>(timeframe === "10S" ? candles : EMPTY);
+  const candles1sRef = useRef<readonly Candle[]>(timeframe === "1S" ? candles : EMPTY);
+  const livePriceRef = useRef<number | null>(livePrice ?? null);
+  const liqBucketsRef = useRef<ReadonlyMap<number, LiqBucket> | null>(liqByBucket);
+  const liveRef = useRef<LiveCandleSource | null>(live ?? null);
+  const rafIdRef = useRef<number | null>(null);
+  const frameSeqRef = useRef(0);
+  const axisWRef = useRef(axisW);
+  const paramsRef = useRef({
+    timeframe,
+    visibleBars,
+    anchorT: view.anchorT,
+    smoothActive,
+    emptyLabel,
+    formatPrice,
+    bgPrice,
+  });
+
+  const drawCanvas = useCallback(() => {
+    rafIdRef.current = null;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const L = liveRef.current;
+    if (L) {
+      // Read the feed's buffers at paint time: the freshest data, whatever happened since the tick.
+      const v = L.live();
+      candles1mRef.current = v.min1;
+      candles10sRef.current = v.sec10;
+      candles1sRef.current = v.sec1;
+      livePriceRef.current = v.price;
+    }
+    const P = paramsRef.current;
+    const candles = P.timeframe === "1M" ? candles1mRef.current : P.timeframe === "10S" ? candles10sRef.current : candles1sRef.current;
+    const n = candles.length;
+    const rightOffset = resolveOffset(
+      candles.map((c) => c.t),
+      P.anchorT,
+      P.visibleBars,
+    );
+    const wp = livePriceRef.current ?? candles[n - 1]?.c ?? null;
+    try {
+      paintChart(
+        canvas,
+        sizeRef.current,
+        {
+          candles,
+          display: buildDisplayCandles(candles, P.smoothActive),
+          smoothActive: P.smoothActive,
+          liqByBucket: liqBucketsRef.current,
+          timeframe: P.timeframe,
+          emptyLabel: P.emptyLabel,
+          visibleBars: P.visibleBars,
+          rightOffset,
+          watermarkText: P.bgPrice && wp !== null && wp > 0 ? P.formatPrice(wp) : "",
+          formatPrice: P.formatPrice,
+          axisW: axisWRef.current,
+        },
+        hoverRef.current,
+        (w) => {
+          if (w === axisWRef.current) return;
+          axisWRef.current = w;
+          setAxisW(w);
+        },
+      );
+    } catch (e) {
+      // A bad frame must not kill the render loop; the next tick redraws from scratch.
+      if (process.env.NODE_ENV !== "production") console.warn("[MicroChart] draw failed", e);
+    }
+    // Instrumentation for latency checks: which frame, what close, when.
+    canvas.dataset.frame = String(++frameSeqRef.current);
+    canvas.dataset.lastClose = n ? String(candles[n - 1].c) : "";
+    canvas.dataset.drawnAt = performance.now().toFixed(1);
   }, []);
+
+  /** Coalesces any number of ticks into one paint on the next animation frame. */
+  const scheduleDraw = useCallback(() => {
+    if (!rafIdRef.current) rafIdRef.current = requestAnimationFrame(drawCanvas);
+  }, [drawCanvas]);
+  const schedule = scheduleDraw;
+
+  // Every React render refreshes the frame inputs (before paint) and queues a frame.
+  useLayoutEffect(() => {
+    paramsRef.current = { timeframe, visibleBars, anchorT: view.anchorT, smoothActive, emptyLabel, formatPrice, bgPrice };
+    liqBucketsRef.current = liqByBucket;
+    liveRef.current = live ?? null;
+    axisWRef.current = axisW;
+    if (!live) {
+      if (timeframe === "1M") candles1mRef.current = candles;
+      else if (timeframe === "10S") candles10sRef.current = candles;
+      else candles1sRef.current = candles;
+      livePriceRef.current = livePrice ?? null;
+    }
+    scheduleDraw();
+  });
+
+  // Live ticks (push.deal / push.ticker / push.kline) go straight to the canvas.
+  useEffect(() => (live ? live.onTick(scheduleDraw) : undefined), [live, scheduleDraw]);
 
   // Backing store = CSS size × devicePixelRatio, so text and lines stay sharp on HiDPI screens.
   useEffect(() => {
@@ -550,14 +673,10 @@ export function MicroChart({
     };
   }, [height, schedule]);
 
-  useEffect(() => {
-    drawRef.current = draw;
-    schedule();
-  }, [draw, schedule]);
-
   useEffect(
     () => () => {
-      if (frame.current !== null) cancelAnimationFrame(frame.current);
+      if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
     },
     [],
   );

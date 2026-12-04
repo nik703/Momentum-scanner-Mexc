@@ -61,21 +61,81 @@ export interface Trade {
 
 /** push.deal data: {"p":60417.5,"v":1,"T":2,"O":1,"M":2,"t":1795296368642}. MEXC may also batch it as an array. */
 export function parseDealPush(data: unknown, now = Date.now()): Trade[] {
-  const rows = Array.isArray(data) ? data : [data];
+  const rows = dealRows(data);
   const out: Trade[] = [];
   for (const d of rows) {
     if (!isObj(d)) continue;
     const p = priceNum(d.p);
     const v = n(d.v);
-    const t = n(d.t);
+    // Time: `t` (standard push.deal), else `ts`, else a millisecond `T` (some batched shapes put the
+    // timestamp in T; in the standard shape T is the side, 1 or 2).
+    const tRaw = n(d.t) ?? n(d.ts) ?? (typeof d.T === "number" && d.T > 1e11 ? d.T : null);
+    const t = tRaw !== null && tRaw > 0 && tRaw < 1e11 ? tRaw * 1000 : tRaw; // seconds -> ms
+    const side = d.T === 1 || d.T === 2 ? d.T : d.S === 1 || d.S === 2 ? d.S : d.side === "sell" || d.side === 2 ? 2 : 1;
     // A far-future trade would push the 10S/1S builders hours ahead and drop every real trade after it.
     if (p === null || v === null || t === null || v < 0 || v > MAX_QTY || !saneTs(t, now)) continue;
     const id =
       (typeof d.i === "string" && d.i.length <= 64) || typeof d.i === "number" ? String(d.i) : undefined;
     const o = n(d.O);
-    out.push({ p, v, T: d.T === 2 ? 2 : 1, O: o === 1 || o === 2 || o === 3 ? o : 3, t, id });
+    out.push({ p, v, T: side === 2 ? 2 : 1, O: o === 1 || o === 2 || o === 3 ? o : 3, t, id });
   }
   return out;
+}
+
+/** Bounded rows of a push.deal payload: an array, one deal object, or a {deal} / {deals} / {data} wrapper. */
+function dealRows(data: unknown): unknown[] {
+  let rows: unknown[];
+  if (Array.isArray(data)) rows = data;
+  else if (isObj(data) && Array.isArray(data.deals)) rows = data.deals;
+  else if (isObj(data) && Array.isArray(data.data)) rows = data.data;
+  else if (isObj(data) && isObj(data.deal)) rows = [data.deal];
+  else if (isObj(data) && Array.isArray(data.deal)) rows = data.deal;
+  else rows = [data];
+  return rows.length > 1_000 ? rows.slice(-1_000) : rows;
+}
+
+/**
+ * Folds one live trade into the forming 1-minute candle immediately (close/high/low/volume), so the
+ * 1M chart moves on the next frame instead of waiting for push.kline (which then replaces the
+ * candle with the exchange's authoritative OHLCV). A trade in a newer minute opens a new candle
+ * (opening at the previous close), and the first trade of an empty series (live-only mode, before
+ * any push.kline) starts it. Returns whether the series changed.
+ */
+export function applyTradeToMin1(series: Candle[], tr: Trade, contractSize: number | null): boolean {
+  if (!(tr.p > 0) || !(tr.v >= 0) || !Number.isFinite(tr.t)) return false;
+  const last = series[series.length - 1];
+  const m = bucketStart(tr.t, MIN1_MS);
+  const raw = contractSize ? tr.p * tr.v * contractSize : 0;
+  const turnover = Number.isFinite(raw) ? raw : 0;
+  if (!last) {
+    series.push({ t: m, o: tr.p, h: tr.p, l: tr.p, c: tr.p, v: tr.v, a: turnover });
+    return true;
+  }
+  if (m === last.t) {
+    last.h = Math.max(last.h, tr.p);
+    last.l = Math.min(last.l, tr.p);
+    last.c = tr.p;
+    last.v += tr.v;
+    last.a += turnover;
+    return true;
+  }
+  if (m > last.t) {
+    // Quiet coins can skip minutes; the 1M chart is slot-indexed, so the new candle sits next to the last one.
+    series.push({ t: m, o: last.c, h: Math.max(last.c, tr.p), l: Math.min(last.c, tr.p), c: tr.p, v: tr.v, a: turnover });
+    if (series.length > MIN1_KEEP) series.splice(0, series.length - MIN1_KEEP);
+    return true;
+  }
+  return false; // late trade for a closed minute: push.kline corrections own those
+}
+
+/** Moves the forming 1-minute candle's close (and high/low) to a live ticker price. No volume. */
+export function touchMin1Price(series: Candle[], price: number, ts: number): boolean {
+  const last = series[series.length - 1];
+  if (!last || !(price > 0) || bucketStart(ts, MIN1_MS) !== last.t || last.c === price) return false;
+  last.c = price;
+  last.h = Math.max(last.h, price);
+  last.l = Math.min(last.l, price);
+  return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -165,6 +225,23 @@ export class TradeCandleBuilder {
     }
     this.lastClose = tr.p;
     this.trim();
+  }
+
+  /**
+   * A live ticker price with no trade attached: pads up to `now`, then moves the forming candle's
+   * close/high/low to it (volume unchanged). Returns whether anything changed.
+   */
+  touchPrice(price: number, now: number): boolean {
+    if (!(price > 0) || !Number.isFinite(price)) return false;
+    if (this.lastClose === null) this.lastClose = price;
+    const padded = this.advance(now);
+    const cur = this.candles[this.candles.length - 1];
+    if (!cur || cur.t !== bucketStart(now, this.bucketMs) || cur.c === price) return padded;
+    cur.c = price;
+    cur.h = Math.max(cur.h, price);
+    cur.l = Math.min(cur.l, price);
+    this.lastClose = price;
+    return true;
   }
 
   /** Pads flat candles up to and including the bucket containing `now`. Returns whether anything changed. */

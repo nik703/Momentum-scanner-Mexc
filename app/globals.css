@@ -115,6 +115,17 @@ body {
 }
 .flash-gain { animation: flash-gain 600ms ease-out both; }
 .flash-loss { animation: flash-loss 600ms ease-out both; }
+/* Identical twins: alternating the animation name restarts the flash on every tick without a reflow. */
+@keyframes flash-gain-alt {
+  from { background-color: var(--gain-tint); }
+  to { background-color: transparent; }
+}
+@keyframes flash-loss-alt {
+  from { background-color: var(--loss-tint); }
+  to { background-color: transparent; }
+}
+.flash-gain-alt { animation: flash-gain-alt 600ms ease-out both; }
+.flash-loss-alt { animation: flash-loss-alt 600ms ease-out both; }
 
 @keyframes blink {
   0%, 100% { opacity: 1; }
@@ -123,7 +134,7 @@ body {
 .blink { animation: blink 1.2s steps(2, jump-none) infinite; }
 
 @media (prefers-reduced-motion: reduce) {
-  .flash-gain, .flash-loss, .blink { animation: none; }
+  .flash-gain, .flash-loss, .flash-gain-alt, .flash-loss-alt, .blink { animation: none; }
 }
 
 input[type="search"]::-webkit-search-cancel-button { display: none; }

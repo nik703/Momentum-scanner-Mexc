@@ -1,4 +1,5 @@
 import {
+  applyTradeToMin1,
   fromContractKline,
   mergeMin1,
   parseDealPush,
@@ -7,6 +8,7 @@ import {
   SEC1_MS,
   SEC10_KEEP,
   SEC10_MS,
+  touchMin1Price,
   TradeCandleBuilder,
   type Trade,
 } from "./candles.ts";
@@ -124,6 +126,21 @@ export interface ContractSnapshot {
   source: HistorySource | null;
 }
 
+/**
+ * The feed's live, mutable state for frame-rate consumers (chart canvas, header price). The arrays
+ * are the feed's own buffers, mutated in place on every tick: read them inside a
+ * requestAnimationFrame callback, never keep them across hydration (it swaps them).
+ */
+export interface LiveView {
+  min1: readonly Candle[];
+  sec10: readonly Candle[];
+  sec1: readonly Candle[];
+  /** Latest trade / ticker price, or null before the first one. */
+  price: number | null;
+  /** Bumped on every applied tick. */
+  seq: number;
+}
+
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -167,6 +184,8 @@ export class ContractFeed {
   /** Minutes that came from push.kline (only these may override REST candles on (re)hydration). */
   private liveMinutes = new Set<number>();
   private mode: HistorySource | null = null;
+  private tickListeners = new Set<() => void>();
+  private tickSeq = 0;
 
   constructor(
     readonly symbol: string,
@@ -197,6 +216,31 @@ export class ContractFeed {
   };
 
   getSnapshot = (): ContractSnapshot => this.snap;
+
+  /**
+   * Fast path: called synchronously for every applied push.deal / push.ticker / push.kline, before
+   * the 250ms React snapshot. Listeners should only schedule a requestAnimationFrame and read
+   * live() there, so a burst of ticks costs one paint.
+   */
+  onTick = (fn: () => void) => {
+    this.tickListeners.add(fn);
+    return () => {
+      this.tickListeners.delete(fn);
+    };
+  };
+
+  live = (): LiveView => ({
+    min1: this.min1,
+    sec10: this.sec10.series,
+    sec1: this.sec1.series,
+    price: this.ticker?.lastPrice ?? this.min1[this.min1.length - 1]?.c ?? null,
+    seq: this.tickSeq,
+  });
+
+  private tick() {
+    this.tickSeq++;
+    for (const l of this.tickListeners) l();
+  }
 
   start(): void {
     if (this.running) return;
@@ -379,6 +423,7 @@ export class ContractFeed {
       deals: this.dealsView(),
     };
     this.emit();
+    this.tick();
   }
 
   /** Learns MEXC's contract size from the live stream (fallback / live-only modes). */
@@ -392,6 +437,7 @@ export class ContractFeed {
       this.rebucket(cs);
       if (this.snap.detail) this.snap = { ...this.snap, detail: { ...this.snap.detail, contractSize: cs } };
       this.dirty = true;
+      this.tick();
     }
   }
 
@@ -424,11 +470,12 @@ export class ContractFeed {
   }
 
   private applyDetail(detail: ContractDetail) {
-    // REST is the base. Any live Min1 candles that arrived first and are at least as new are merged back on top.
+    // REST is the base. Live Min1 candles newer than it are merged back on top: any for a later
+    // minute (push.kline or built from live trades), and a push.kline for the same last minute.
     const live = this.min1;
     const base = detail.klines.map(fromContractKline);
     const lastBase = base[base.length - 1]?.t ?? 0;
-    for (const c of live) if (c.t >= lastBase && this.liveMinutes.has(c.t)) mergeMin1(base, c);
+    for (const c of live) if (c.t > lastBase || (c.t === lastBase && this.liveMinutes.has(c.t))) mergeMin1(base, c);
     this.min1 = base;
 
     // REST trade history + any live trades received before hydration -> one deduplicated log,
@@ -480,6 +527,7 @@ export class ContractFeed {
       deals: this.dealsView(),
     };
     this.emit();
+    this.tick();
   }
 
   /** Compacted aggregates (older) + raw trades (newer): what the bias engine consumes. */
@@ -513,6 +561,7 @@ export class ContractFeed {
           this.dirty = true;
           // After the merge, so history re-applied by this frame already includes it.
           this.observeCs(c.a, c.v, c.c);
+          this.tick();
         }
         break;
       }
@@ -525,8 +574,11 @@ export class ContractFeed {
             this.tradeIds.add(t.id);
           }
           this.tradeLog.push(t);
+          // Every fill moves all three timeframes at once: 10S and 1S from the builders, and the
+          // forming 1M candle in place (push.kline later replaces it with MEXC's own OHLCV).
           this.sec10.addTrade(t);
           this.sec1.addTrade(t);
+          applyTradeToMin1(this.min1, t, this.cs);
           this.lastTradeAt = t.t;
           added++;
         }
@@ -543,7 +595,10 @@ export class ContractFeed {
             this.compacted.add(t);
           }
         }
-        if (added) this.dirty = true;
+        if (added) {
+          this.dirty = true;
+          this.tick();
+        }
         break;
       }
       case "push.ticker": {
@@ -562,6 +617,7 @@ export class ContractFeed {
           return v;
         };
         const next: Partial<ContractTicker> = {};
+        const prevPrice = prev?.lastPrice ?? null;
         for (const k of [
           "lastPrice", "fairPrice", "indexPrice", "fundingRate", "amount24", "volume24",
           "riseFallRate", "high24Price", "lower24Price", "holdVol", "timestamp",
@@ -593,6 +649,15 @@ export class ContractFeed {
           };
         }
         this.dirty = true;
+        // A new last price moves the forming candle of every timeframe right away.
+        const px = this.ticker?.lastPrice;
+        if (next.lastPrice !== undefined && px !== undefined && px !== prevPrice) {
+          const now = Date.now();
+          touchMin1Price(this.min1, px, this.ticker?.timestamp || now);
+          this.sec10.touchPrice(px, now);
+          this.sec1.touchPrice(px, now);
+          this.tick();
+        }
         break;
       }
       default:

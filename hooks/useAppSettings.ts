@@ -11,16 +11,52 @@ import { usePersistentRaw, usePersistentState } from "./usePersistentState";
  */
 export const THEMES = ["dark", "light"] as const;
 export type Theme = (typeof THEMES)[number];
-export const ROW_LIMITS = ["25", "50", "all"] as const;
-export type RowLimit = (typeof ROW_LIMITS)[number];
 const BOOL = ["true", "false"] as const;
 
 export function useThemeSetting() {
   return usePersistentState<Theme>("mx-theme", "dark", THEMES);
 }
 
-export function useRowLimitSetting() {
-  return usePersistentState<RowLimit>("mx-limit", "25", ROW_LIMITS);
+/* ------------------------------------------------------------------ */
+/* Leaderboard rows: a typed 20..50 count shared by Top Gainers and Top Losers */
+/* ------------------------------------------------------------------ */
+export const LEADERBOARD_LIMIT_KEY = "mexc_leaderboard_limit";
+export const LEADERBOARD_MIN = 20;
+export const LEADERBOARD_MAX = 50;
+export const LEADERBOARD_DEFAULT = 25;
+const LEGACY_LIMIT_KEY = "mx-limit"; // old Top 25 / Top 50 / All selector
+
+/** Integer in [20, 50]. Non-numeric input -> `fallback` (default 25). Fractions are truncated. */
+export function clampLeaderboardLimit(v: unknown, fallback = LEADERBOARD_DEFAULT): number {
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" && v.length <= 12 ? Number(v.trim()) : Number.NaN;
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(LEADERBOARD_MAX, Math.max(LEADERBOARD_MIN, Math.trunc(n)));
+}
+
+/** Stored value -> rows. Missing or junk -> 25; out-of-range values are clamped. */
+export function parseLeaderboardLimit(raw: string | null): number {
+  return raw === null ? LEADERBOARD_DEFAULT : clampLeaderboardLimit(raw);
+}
+
+export function useLeaderboardLimit(): [number, (v: number) => void] {
+  const [raw, setRaw] = usePersistentRaw(LEADERBOARD_LIMIT_KEY);
+  const limit = parseLeaderboardLimit(raw);
+  const set = useCallback((v: number) => setRaw(String(clampLeaderboardLimit(v, limit))), [setRaw, limit]);
+  return [limit, set];
+}
+
+/** One-time carry-over from the old selector: "50" and "All" -> 50, "25" -> 25. */
+export function migrateLegacyLeaderboardLimit(): void {
+  try {
+    const ls = window.localStorage;
+    if (ls.getItem(LEADERBOARD_LIMIT_KEY) !== null) return;
+    const old = ls.getItem(LEGACY_LIMIT_KEY);
+    if (old === "50" || old === "all") ls.setItem(LEADERBOARD_LIMIT_KEY, "50");
+    else if (old === "25") ls.setItem(LEADERBOARD_LIMIT_KEY, "25");
+    if (old !== null) ls.removeItem(LEGACY_LIMIT_KEY);
+  } catch {
+    /* storage blocked */
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -102,11 +138,12 @@ export const useBgPriceSetting = () => useBoolSetting("mexc_chart_bg_price", tru
 /* Cross-exchange data sources                                         */
 /* ------------------------------------------------------------------ */
 
-export const FEED_SOURCES_KEY = "mexc_feed_sources_v2";
+/** v3: the 8 forced-liquidation sources (v2 also held a taker-flow source, now removed). */
+export const FEED_SOURCES_KEY = "mexc_liq_sources_v3";
 const MAX_SOURCES_RAW = 512;
 
 /**
- * Enabled source ids from the stored JSON array. Missing, corrupt or wrong-typed storage -> all 9
+ * Enabled source ids from the stored JSON array. Missing, corrupt or wrong-typed storage -> all 8
  * ON (the default). Unknown ids are dropped, order is canonical, an explicit [] means "None".
  */
 export function parseFeedSources(raw: string | null): SourceId[] {

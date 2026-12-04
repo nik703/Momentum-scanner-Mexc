@@ -131,8 +131,8 @@ Click any leaderboard row, or look up **any** active MEXC USDT-M contract from t
 | Contract API | `app/api/contract/[symbol]/route.ts` | Accepts only the canonical form (`SOL_USDT`). Fetches 60×Min1 klines, the ticker, contract detail (for contract size) and recent trades in parallel. If MEXC REST fails, falls back to Bybit, Binance, OKX and Gate.io (see [When MEXC REST is blocked](#when-mexc-rest-is-blocked-http-403)). Returns 400 for malformed input and 404 for unknown contracts. Cached with `s-maxage=5, stale-while-revalidate=10`. |
 | Lookup list | `app/api/symbols/route.ts` | Every active `*_USDT` perpetual, cached for 60s. |
 | Live contract feed | `lib/contractFeed.ts` | `sub.kline` (Min1), `sub.deal` (`compress:false`) and `sub.ticker`. Sends `unsub.*` on symbol change or close. |
-| Chart | `components/MicroChart.tsx`, `lib/chartViewport.ts` | Plain `<canvas>`, backing store scaled by DPR, crosshair with OHLCV readout. **1M** = 60 live Min1 candles. **10S** = 10-second candles (up to 90, 15 minutes). **1S** = 1-second candles (up to 180, 3 minutes). Both come from the last 100 REST trades plus live `sub.deal` trades (`compress:false, reduce:false`), deduplicated by trade id. The **Smooth** toggle (`mexc_chart_smooth`, default on) applies to 10S and 1S. It anchors each candle to the previous close so there are no gaps, applies Heikin-Ashi smoothing, and draws bodies at least 3px tall. The live price line, axis tags and OHLCV readout always show the exact market fills, and the readout shows a `SMOOTH` tag while it is on. Zoom shows 10 bars up to the buffer size (60 on 1M, 90 on 10S, 180 on 1S), default 36, using the wheel, pinch, `−`/`+`/`100%` buttons or the `+`/`-` keys. Drag, horizontal scroll or the arrow keys pan into history, and `Live ⇥` or `End` returns to live. In follow mode the newest bar stays in the rightmost slot, 8px from the price scale. While panned, the view stays on the same bars as new ones arrive. The price range and volume scale come from the visible bars only. The **BG Price** watermark (`mexc_chart_bg_price`, default on) is drawn on the canvas after the gridlines and before the volume, candles, price line and crosshair. |
-| Liquidations | `hooks/useCrossExchangeLiquidations.ts`, `lib/liqSources.ts`, `lib/liquidations.ts`, `lib/liquidationFeed.ts` | 9 public sources: 8 forced-liquidation feeds plus BloFin taker flow (see below). Rolling 15-minute window plus a session tape. |
+| Chart | `components/MicroChart.tsx`, `lib/chartViewport.ts` | Plain `<canvas>` painted on the next animation frame after every live tick (see [Tick-to-canvas](#tick-to-canvas-latency)), backing store scaled by DPR, crosshair with OHLCV readout. **1M** = 60 live Min1 candles. **10S** = 10-second candles (up to 90, 15 minutes). **1S** = 1-second candles (up to 180, 3 minutes). Both come from the last 100 REST trades plus live `sub.deal` trades (`compress:false, reduce:false`), deduplicated by trade id. The **Smooth** toggle (`mexc_chart_smooth`, default on) applies to 10S and 1S. It anchors each candle to the previous close so there are no gaps, applies Heikin-Ashi smoothing, and draws bodies at least 3px tall. The live price line, axis tags and OHLCV readout always show the exact market fills, and the readout shows a `SMOOTH` tag while it is on. Zoom shows 10 bars up to the buffer size (60 on 1M, 90 on 10S, 180 on 1S), default 36, using the wheel, pinch, `−`/`+`/`100%` buttons or the `+`/`-` keys. Drag, horizontal scroll or the arrow keys pan into history, and `Live ⇥` or `End` returns to live. In follow mode the newest bar stays in the rightmost slot, 8px from the price scale. While panned, the view stays on the same bars as new ones arrive. The price range and volume scale come from the visible bars only. The **BG Price** watermark (`mexc_chart_bg_price`, default on) is drawn on the canvas after the gridlines and before the volume, candles, price line and crosshair. |
+| Liquidations | `hooks/useCrossExchangeLiquidations.ts`, `lib/liqSources.ts`, `lib/liquidations.ts`, `lib/liquidationFeed.ts` | 8 public forced-liquidation feeds (see below). Rolling 15-minute window plus a session tape. |
 | Bias | `lib/biasScore.ts`, `components/DirectionalBiasBar.tsx` | A 4-factor orderflow model scored from −50 to +50, with a regime label and a tug-of-war gauge (see below). |
 
 Where this deliberately differs from the original spec, following exchange documentation and live data:
@@ -204,7 +204,7 @@ MEXC requests identify themselves honestly: `Accept: application/json, text/plai
 
 ## Cross-exchange data sources
 
-The drawer streams forced liquidations for the open coin's base asset from 8 venues, plus BloFin public taker flow. No API keys are needed. AlphaX is omitted because it has no public futures WebSocket API.
+The drawer streams forced liquidations for the open coin's base asset from 8 venues. Only venues with a public **forced-liquidation** stream are sources; venues that only publish trades (taker flow) are not, so every tape row, chart bar, ping and LIQ score is a real liquidation. No API keys are needed. AlphaX is omitted because it has no public futures WebSocket API, and BloFin was removed because its public WebSocket has trades only.
 
 | Source | Endpoint | Channel | Side mapping | USD notional |
 | --- | --- | --- | --- | --- |
@@ -216,28 +216,24 @@ The drawer streams forced liquidations for the open coin's base asset from 8 ven
 | Kraken | `wss://futures.kraken.com/ws/v1` | `trade` (`PF_{BASE}USD`, BTC = `XBT`), `type: "liquidation"` only | taker side: `sell` = LONG LIQ | `qty × price` |
 | HTX | `wss://api.hbdm.com/linear-swap-notification` (gzip) | `public.{BASE}-USDT.liquidation_orders` | order direction: `sell` = LONG LIQ | `trade_turnover` |
 | dYdX v4 | `wss://indexer.dydx.trade/v4/ws` | `v4_trades`, `LIQUIDATED` / `DELEVERAGED` only | order side: `SELL` = LONG LIQ | `size × price` |
-| BloFin (Flow) | `wss://openapi.blofin.com/ws/public` | `trades` | taker side: `sell` = SELL FLOW | `size × price × contractValue`, kept if ≥ $1,000 |
 
 Contract sizes come from each venue's public REST API, cached per session:
 - OKX `ctVal`.
 - Gate `quanto_multiplier`, from the full contract list. Gate answers an unknown contract with a 404 that has no CORS header, which a browser can't tell apart from a network failure, so the per-contract endpoint isn't used. The list is about 1.3MB, so it is reduced to a compact map and cached in `mexc_gate_multipliers_v1` for 24h. It is refetched once if a coin is missing and the cache is more than 1h old.
-- BloFin `contractValue`. If that list can't be loaded, BloFin falls back to 1, as specified.
 
 Heartbeats:
 - Bybit sends `op: ping`.
-- OKX, Bitget and BloFin send `"ping"`.
+- OKX and Bitget send `"ping"`.
 - Gate sends `futures.ping` every 15s.
 - Kraken subscribes to its `heartbeat` feed.
 - HTX answers the server's `{"op":"ping"}` with `{"op":"pong"}`.
 
-**BloFin is taker flow, not liquidations.** BloFin's public WebSocket exposes trades, not forced liquidations. Its fills of $1,000 or more show in the tape as `SELL FLOW` / `BUY FLOW`, in a muted style. They are kept separate from liquidations and never enter the 15-minute LONG/SHORT totals, the chart liquidation bars, liquidation pings or the bias **LIQ** score.
-
-**Where the sources live.** The drawer's Liquidations header shows only a compact `Sources (n/9)` button, which opens the drawer cog at its **Data Sources** section. Both cogs show that section:
+**Where the sources live.** The drawer's Liquidations header shows only a compact `Sources (n/8)` button, which opens the drawer cog at its **Liquidation Sources (n/8)** section. Both cogs show that section:
 - `All` / `None` buttons.
 - One switch per source, each with a live status dot: green connected, amber connecting, red error, muted idle or off.
 - The AlphaX footnote.
 
-The enabled set is stored in `mexc_feed_sources_v2` as a JSON array, and all 9 sources are on by default. Turning a source off closes its socket at once and hides its events everywhere. Turning it on reconnects it straight away.
+The enabled set is stored in `mexc_liq_sources_v3` as a JSON array, and all 8 sources are on by default (a new key, so everyone starts at 8/8 after the BloFin removal). Turning a source off closes its socket at once and hides its events everywhere. Turning it on reconnects it straight away.
 
 How each mapping was confirmed:
 - Bitget's position-side `side` and USDT `amount` are from its UTA docs.
@@ -246,16 +242,16 @@ How each mapping was confirmed:
 
 ## Settings (⚙)
 
-All toggles live in a top-right cog: a 28px button that opens a 240px panel. Click outside to close it. **Escape closes the panel first**: it is caught in the capture phase, so it never also closes the drawer. A second Escape closes the drawer.
+All toggles live in a top-right cog: a 28px button that opens a 256px panel. Click outside to close it. **Escape closes the panel first**: it is caught in the capture phase, so it never also closes the drawer. A second Escape closes the drawer.
 
 | Main page cog | Drawer cog (next to ×) |
 | --- | --- |
 | Theme (Dark / Light, `T`) | Theme (shared with the main page) |
 | Alert volume + `Test` | The same alert volume + `▼ Long` / `▲ Short` previews |
-| Leaderboard depth: Top 25 / 50 / All (`mx-limit`) | Chart liquidation overlay (`mexc_chart_liq_overlay`, default on) |
-| Data Sources (shared with the drawer) | Candle smoothing (`mexc_chart_smooth`, default on) |
+| Leaderboard rows: typed 20–50 + `20` / `35` / `50` (`mexc_leaderboard_limit`, default 25) | Chart liquidation overlay (`mexc_chart_liq_overlay`, default on) |
+| Liquidation Sources (shared with the drawer) | Candle smoothing (`mexc_chart_smooth`, default on) |
 | | Background price (`mexc_chart_bg_price`, default on) |
-| | Data Sources (shared with the main page) |
+| | Liquidation Sources (shared with the main page) |
 
 The header keeps only the live filters (timeframe, 24h volume, search). The chart toolbar keeps only zoom and `1M | 10S | 1S`, which fits on one line at 375px.
 
@@ -269,14 +265,29 @@ Both cogs show one shared volume control. It is stored as `mexc_audio_volume` (0
 
 The volume drives the Top 10 chime and the live liquidation pings. 0 plays nothing. Anything above 0 scales each tone's envelope peak by `(v/100)²` (perceptual), using the same click-free ramps. The `Test`, `Long` and `Short` previews still play while muted, at the remembered level. One upgrade case: if you had explicitly switched the old Top 10 ping off, you start muted.
 
+### Leaderboard rows
+
+`LEADERBOARD ROWS (20-50)` takes a typed number. Typing is free while the field is focused; **Enter** or leaving the field parses it, clamps it to 20–50 and stores it in `mexc_leaderboard_limit` (so `10` becomes 20 and `99` becomes 50; text that isn't a number reverts). The `20` / `35` / `50` buttons set it in one click. Both Top Gainers and Top Losers show exactly that many rows. Top 10 alerts are evaluated on the full ranking (entry into Ranks 1–10, hysteresis at 1–15), whatever the row count. An old `Top 50` / `All` choice carries over as 50.
+
 ### Leaderboard interactions
 
 - **Row click.** The entire row opens the Contract Inspection Drawer. The main page has no external links; the MEXC link and copy button live in the drawer header.
 - **Vol % sort.** The `Vol %` column header cycles: **↓** highest volume change first, **↑** lowest first, then back to the normal Price Move % order. Each board sorts independently. Contracts without enough history yet sort last. Rank numbers, Top 10 alerts and NEW badges always follow the Price Move % ranking, so re-sorting never triggers a chime.
 
+### Tick-to-canvas latency
+
+The drawer's chart and headline price don't wait for React:
+
+1. **One fan-out per tick.** Every `push.deal` fill (standard arrays, single `deal` objects and batched `deals` arrays; `t`, `ts`, or a millisecond `T` as the time) updates the forming candle of **all three** timeframes in place: 10S and 1S from the trade builders, and the 1M candle's close/high/low/volume directly, before `push.kline` arrives (which then replaces it with MEXC's own OHLCV). A `push.ticker` with a new `lastPrice` moves the close/high/low of all three the same way.
+2. **Refs, not state.** `MicroChart` keeps `candles1mRef` / `candles10sRef` / `candles1sRef`, `livePriceRef` and `liqBucketsRef`. Each tick calls `scheduleDraw()`, which queues at most one `requestAnimationFrame`; the frame reads the feed's live buffers and repaints the candles, price line and watermark. A burst of 50 fills costs one paint.
+3. **Header price in the DOM.** The headline price is a `priceTextRef` span whose `textContent` and up/down colour are written in the same kind of frame. React never re-renders its text, so the two paths can't fight. The flash restarts by alternating two identical keyframe classes (no forced layout).
+4. **Heavy work off the frame.** `calculateBiasScore` runs on its own 250ms interval (only when its inputs changed), and the liquidation tape, OHLCV readout and 2x2 stats refresh on the feeds' 250ms flush.
+
+Measured in headless Chromium with an injected `push.deal`: the price text and the canvas both change within one animation frame (well under 50ms) of the WebSocket message.
+
 ### Chart liquidation overlay
 
-Forced liquidations from every enabled source (BloFin taker flow excluded), both from the rolling 15-minute window and from this session, are summed per candle in the chart's own buckets: `floor(ts / 60000)` on 1M, `/ 10000` on 10S, `/ 1000` on 1S. They are drawn on the canvas:
+Forced liquidations from every enabled source, both from the rolling 15-minute window and from this session, are summed per candle in the chart's own buckets: `floor(ts / 60000)` on 1M, `/ 10000` on 10S, `/ 1000` on 1S. They are drawn on the canvas:
 
 - **Volume bars** use a neutral fill: `max(4, floor(slot × 0.74))` wide, never wider than the candle slot.
 - **Liquidation bars** are drawn on top of them and are thinner. A candle with only longs or only shorts gets one centred bar, `max(2, floor(volW × 0.32))` wide. A candle with both gets two bars side by side, each `max(2, floor(volW × 0.26))` wide with a 1px gap.
@@ -290,7 +301,7 @@ A legend pill appears in the chart corner, and the OHLCV readout adds `L-Liq` / 
 **HTTP headers** (`next.config.ts`, every route):
 - A strict CSP:
   - `default-src 'self'`.
-  - `connect-src` lists only the endpoints the browser actually uses: MEXC's WebSocket, the 9 data sources' WebSocket hosts, and the REST hosts used for contract metadata and the drawer's browser fallback (`www.okx.com`, `api.gateio.ws`, `openapi.blofin.com`, `api.bybit.com`, `fapi.binance.com`).
+  - `connect-src` lists only the endpoints the browser actually uses: MEXC's WebSocket, the 8 liquidation sources' WebSocket hosts, and the REST hosts used for contract metadata and the drawer's browser fallback (`www.okx.com`, `api.gateio.ws`, `api.bybit.com`, `fapi.binance.com`).
   - `'unsafe-inline'` is allowed for scripts and styles, because Next streams inline bootstrap scripts.
   - `'unsafe-eval'` is allowed only under `next dev`.
   - `object-src 'none'` and `frame-ancestors 'none'`.

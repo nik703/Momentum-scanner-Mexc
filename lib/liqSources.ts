@@ -3,8 +3,6 @@ import {
   krakenProduct,
   parseBinanceForceOrder,
   parseBitgetLiquidation,
-  parseBlofinInstruments,
-  parseBlofinTrades,
   parseBybitLiquidation,
   parseDydxLiquidation,
   parseGateContract,
@@ -15,16 +13,15 @@ import {
   parseOkxLiquidation,
   type Exchange,
   type LiqEvent,
-  type LiqKind,
   type OkxCtValMap,
 } from "./liquidations.ts";
 
 /**
- * The 9 public cross-exchange sources of the Contract Inspection Drawer: 8 forced-liquidation
- * feeds + BloFin public taker flow. All unauthenticated. AlphaX is omitted: it has no public
- * futures / liquidation WebSocket API.
+ * The 8 public cross-exchange sources of the Contract Inspection Drawer. Every one is a true
+ * forced-liquidation stream; venues that only publish trades (taker flow) are deliberately not
+ * sources. All unauthenticated. AlphaX is omitted: it has no public futures / liquidation WebSocket API.
  */
-export const SOURCE_IDS = ["binance", "okx", "bybit", "bitget", "gate", "kraken", "htx", "dydx", "blofin"] as const;
+export const SOURCE_IDS = ["binance", "okx", "bybit", "bitget", "gate", "kraken", "htx", "dydx"] as const;
 export type SourceId = (typeof SOURCE_IDS)[number];
 
 export interface SourceMeta {
@@ -33,19 +30,17 @@ export interface SourceMeta {
   code: Exchange;
   /** Settings label. */
   label: string;
-  kind: LiqKind;
 }
 
 export const SOURCES: readonly SourceMeta[] = [
-  { id: "binance", code: "BN", label: "Binance", kind: "LIQUIDATION" },
-  { id: "okx", code: "OKX", label: "OKX", kind: "LIQUIDATION" },
-  { id: "bybit", code: "BYB", label: "Bybit", kind: "LIQUIDATION" },
-  { id: "bitget", code: "BG", label: "Bitget", kind: "LIQUIDATION" },
-  { id: "gate", code: "GATE", label: "Gate.io", kind: "LIQUIDATION" },
-  { id: "kraken", code: "KRK", label: "Kraken", kind: "LIQUIDATION" },
-  { id: "htx", code: "HTX", label: "HTX", kind: "LIQUIDATION" },
-  { id: "dydx", code: "DYDX", label: "dYdX v4", kind: "LIQUIDATION" },
-  { id: "blofin", code: "BLO", label: "BloFin (Flow)", kind: "TAKER_FLOW" },
+  { id: "binance", code: "BN", label: "Binance" },
+  { id: "okx", code: "OKX", label: "OKX" },
+  { id: "bybit", code: "BYB", label: "Bybit" },
+  { id: "bitget", code: "BG", label: "Bitget" },
+  { id: "gate", code: "GATE", label: "Gate.io" },
+  { id: "kraken", code: "KRK", label: "Kraken" },
+  { id: "htx", code: "HTX", label: "HTX" },
+  { id: "dydx", code: "DYDX", label: "dYdX v4" },
 ];
 
 export const SOURCE_BY_ID: Readonly<Record<SourceId, SourceMeta>> = Object.fromEntries(SOURCES.map((s) => [s.id, s])) as Record<
@@ -80,8 +75,6 @@ const GATE_MISS_REFRESH_MS = 60 * 60_000;
 const KRAKEN_WS = "wss://futures.kraken.com/ws/v1";
 const HTX_WS = "wss://api.hbdm.com/linear-swap-notification";
 const DYDX_WS = "wss://indexer.dydx.trade/v4/ws";
-const BLOFIN_WS = "wss://openapi.blofin.com/ws/public";
-const BLOFIN_INSTRUMENTS = "https://openapi.blofin.com/api/v1/market/instruments?instType=SWAP";
 const META_TIMEOUT_MS = 15_000;
 
 /** Binance per-symbol forceOrder streams: {base}USDT, {base}USDC and the 1000/1000000-prefixed listings. */
@@ -196,18 +189,6 @@ export async function loadGateMultiplier(base: string): Promise<number | null> {
     g = await gateMap;
   }
   return g.m.get(name) ?? null;
-}
-
-let blofinCache: Promise<Map<string, number>> | null = null;
-/** BloFin SWAP contractValue per instId, fetched once per session. */
-export function loadBlofinContractValues(): Promise<Map<string, number>> {
-  blofinCache ??= getJson(BLOFIN_INSTRUMENTS)
-    .then(parseBlofinInstruments)
-    .catch((e: unknown) => {
-      blofinCache = null;
-      throw e;
-    });
-  return blofinCache;
 }
 
 /* ------------------------------------------------------------------ */
@@ -332,26 +313,5 @@ export async function planFor(id: SourceId, base: string): Promise<PlanResult> {
           parse: (d) => parseDydxLiquidation(d, base),
         },
       };
-    case "blofin": {
-      let cv = 1;
-      try {
-        const values = await loadBlofinContractValues();
-        const v = values.get(`${base}-USDT`);
-        if (values.size > 0 && v === undefined) return { unlisted: `Not listed on BloFin (${base}-USDT)` };
-        cv = v ?? 1;
-      } catch {
-        cv = 1; // instruments unavailable: documented fallback multiplier of 1
-      }
-      return {
-        plan: {
-          urls: [BLOFIN_WS],
-          subscribe: [json({ op: "subscribe", args: [{ channel: "trades", instId: `${base}-USDT` }] })],
-          heartbeat: { ms: 25_000, payload: "ping" },
-          control: (d) => d === "pong",
-          rejectNote: (d) => (d.includes('"event":"error"') ? `No BloFin perpetual ${base}-USDT` : null),
-          parse: (d) => parseBlofinTrades(d, base, cv),
-        },
-      };
-    }
   }
 }

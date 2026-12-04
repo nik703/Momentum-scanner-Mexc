@@ -12,7 +12,6 @@ import { LiqRollup } from "../lib/liquidations.ts";
 import { safeJsonParse } from "../lib/sanitize.ts";
 import {
   parseBitgetLiquidation,
-  parseBlofinTrades,
   parseDydxLiquidation,
   parseGateLiquidation,
   parseHtxLiquidation,
@@ -20,8 +19,8 @@ import {
 } from "../lib/liquidations.ts";
 import { SOURCE_IDS } from "../lib/liqSources.ts";
 import { fetchVenueHistory, venueCandidates, type FetchJson } from "../lib/contractHistory.ts";
-import { estimateContractSize } from "../lib/contractFeed.ts";
-import { parseFeedSources } from "../hooks/useAppSettings.ts";
+import { ContractFeed, estimateContractSize } from "../lib/contractFeed.ts";
+import { clampLeaderboardLimit, FEED_SOURCES_KEY, parseFeedSources, parseLeaderboardLimit } from "../hooks/useAppSettings.ts";
 import { isContractSymbol } from "../lib/symbol.ts";
 import {
   anchorFor,
@@ -36,9 +35,11 @@ import {
 import { calculateBiasScore, classifyRegime, type BiasDeal, type BiasResult } from "../lib/biasScore.ts";
 import { biasSegments } from "../components/DirectionalBiasBar.tsx";
 import {
+  applyTradeToMin1,
   buildDisplayCandles,
   mergeMin1,
   parseDealPush,
+  touchMin1Price,
   parseKlinePush,
   SEC1_KEEP,
   SEC1_MS,
@@ -526,7 +527,6 @@ check("muted entries from ranks 11-15 stay silent after close (hysteresis intact
 const liq = (side: "LONG" | "SHORT", receivedAt: number): LiqEvent => ({
   id: `${side}${receivedAt}`,
   exchange: "BYB",
-  kind: "LIQUIDATION",
   side,
   instrument: "SOLUSDT",
   usd: 1000,
@@ -696,7 +696,7 @@ console.log("\n[8] Chart liquidation overlay: bucketing + geometry");
 
 const at = (hh: number, mm: number, ss: number) => Date.UTC(2026, 10, 24, hh, mm, ss);
 const ev = (id: string, side: "LONG" | "SHORT", usd: number, ts: number): LiqEvent => ({
-  id, exchange: "BN", kind: "LIQUIDATION", side, instrument: "BTCUSDT", usd, price: 60_000, ts, receivedAt: ts,
+  id, exchange: "BN", side, instrument: "BTCUSDT", usd, price: 60_000, ts, receivedAt: ts,
 });
 const liqSample = [
   ev("a", "LONG", 1000, at(13, 56, 12)),
@@ -806,7 +806,7 @@ check("LiqRollup: exact totals + VWAP, prunes by window", () => {
   const T = Date.now();
   const r = new LiqRollup();
   const mk = (side: "LONG" | "SHORT", usd: number, price: number, ts: number): LiqEvent =>
-    ({ id: String(Math.random()), exchange: "BYB", kind: "LIQUIDATION", side, instrument: "BTCUSDT", usd, price, ts, receivedAt: ts });
+    ({ id: String(Math.random()), exchange: "BYB", side, instrument: "BTCUSDT", usd, price, ts, receivedAt: ts });
   r.add(mk("LONG", 100, 10, T - 1000));
   r.add(mk("SHORT", 300, 20, T));
   r.add(mk("LONG", 50, 10, T - 20 * 60_000));
@@ -815,7 +815,7 @@ check("LiqRollup: exact totals + VWAP, prunes by window", () => {
   assert.equal(r.size, 2);
 });
 
-console.log("\n[11] Cross-exchange sources (9)");
+console.log("\n[11] Cross-exchange liquidation sources (8)");
 check("side conventions: Bitget position side, Gate signed order size, Kraken taker, HTX order direction, dYdX order side", () => {
   const T = Date.now();
   assert.equal(parseBitgetLiquidation(`{"arg":{"topic":"liquidation"},"data":[{"symbol":"BTCUSDT","side":"buy","price":"60000","amount":"500","ts":"${T}"}]}`, "BTC")[0].side, "LONG");
@@ -824,7 +824,7 @@ check("side conventions: Bitget position side, Gate signed order size, Kraken ta
   assert.equal(parseKrakenLiquidation(`{"feed":"trade","product_id":"PF_XBTUSD","type":"liquidation","side":"sell","qty":1,"price":60000,"time":${T},"uid":"k"}`, "BTC")[0].side, "LONG");
   assert.equal(parseHtxLiquidation(`{"op":"notify","topic":"public.BTC-USDT.liquidation_orders","data":[{"contract_code":"BTC-USDT","direction":"buy","price":60000,"trade_turnover":600,"created_at":${T}}]}`, "BTC")[0].side, "SHORT");
 });
-check("dYdX keeps only LIQUIDATED/DELEVERAGED; BloFin flow = size x price x contractValue >= $1000, TAKER_FLOW", () => {
+check("dYdX keeps only LIQUIDATED/DELEVERAGED trades (forced liquidations)", () => {
   const iso = new Date().toISOString();
   const d = parseDydxLiquidation(JSON.stringify({ type: "channel_data", channel: "v4_trades", id: "BTC-USD", contents: { trades: [
     { id: "1", side: "SELL", size: "0.1", price: "60000", type: "LIQUIDATED", createdAt: iso },
@@ -832,24 +832,13 @@ check("dYdX keeps only LIQUIDATED/DELEVERAGED; BloFin flow = size x price x cont
     { id: "3", side: "BUY", size: "5", price: "60000", type: "LIMIT", createdAt: iso },
   ] } }), "BTC");
   assert.deepEqual(d.map((e) => e.side), ["LONG", "SHORT"]);
-  const b = parseBlofinTrades(`{"arg":{"channel":"trades","instId":"BTC-USDT"},"data":[{"instId":"BTC-USDT","tradeId":"a","price":"60000","size":"20","side":"sell","ts":"${Date.now()}"},{"instId":"BTC-USDT","tradeId":"b","price":"60000","size":"1","side":"buy","ts":"${Date.now()}"}]}`, "BTC", 0.001);
-  assert.equal(b.length, 1);
-  assert.equal(b[0].usd, 1200);
-  assert.equal(b[0].kind, "TAKER_FLOW");
 });
-check("taker flow never reaches liquidation totals, chart bars or pings", () => {
-  const flow = parseBlofinTrades(`{"arg":{"channel":"trades","instId":"BTC-USDT"},"data":[{"instId":"BTC-USDT","tradeId":"f","price":"60000","size":"100","side":"sell","ts":"${Date.now()}"}]}`, "BTC", 0.001);
-  const r = new LiqRollup();
-  r.add(flow[0]);
-  assert.equal(r.totals(0).count, 0);
-  assert.equal(bucketLiquidations(flow, 60_000).size, 0);
-  assert.deepEqual(selectLivePings(flow, 1, true), []);
-});
-check("mexc_feed_sources_v2: all 9 ON by default, [] = none, junk sanitized", () => {
+check("mexc_liq_sources_v3: exactly the 8 forced-liquidation sources, all ON by default, [] = none, junk sanitized", () => {
   assert.deepEqual(parseFeedSources(null), [...SOURCE_IDS]);
-  assert.equal(SOURCE_IDS.length, 9);
+  assert.deepEqual([...SOURCE_IDS], ["binance", "okx", "bybit", "bitget", "gate", "kraken", "htx", "dydx"]);
+  assert.equal(FEED_SOURCES_KEY, "mexc_liq_sources_v3");
   assert.deepEqual(parseFeedSources("[]"), []);
-  assert.deepEqual(parseFeedSources('["blofin","x","dydx"]'), ["dydx", "blofin"]);
+  assert.deepEqual(parseFeedSources('["retired","x","dydx","okx"]'), ["okx", "dydx"]);
   assert.deepEqual(parseFeedSources("{bad"), [...SOURCE_IDS]);
 });
 
@@ -890,6 +879,68 @@ console.log("\n[12] MEXC REST fallback (venue history)");
     assert.equal(estimateContractSize(0, 1, 1), null);
   });
 }
+
+console.log("\n[13] Tick-to-canvas fast path + leaderboard rows");
+check("push.deal shapes: array, {deals:[...]}, {deal:{...}}, ts / seconds / ms-in-T timestamps", () => {
+  const T = Date.now();
+  assert.equal(parseDealPush({ deals: [{ p: 1, v: 2, T: 2, t: T }, { p: 1.1, v: 1, T: 1, t: T + 1 }] }).length, 2);
+  const one = parseDealPush({ deal: { p: 5, v: 3, T: 2, O: 1, ts: T } });
+  assert.deepEqual([one[0].p, one[0].v, one[0].T, one[0].O, one[0].t], [5, 3, 2, 1, T]);
+  assert.equal(parseDealPush({ p: 5, v: 3, T: 1, t: Math.floor(T / 1000) })[0].t, Math.floor(T / 1000) * 1000);
+  const tInT = parseDealPush([{ p: 5, v: 3, T, side: "sell" }]);
+  assert.deepEqual([tInT[0].t, tInT[0].T], [T, 2]);
+});
+check("applyTradeToMin1 moves the forming 1M candle (c/h/l/v/a) and opens the next minute; touchMin1Price moves close only", () => {
+  const m = Math.floor(Date.now() / 60_000) * 60_000;
+  const s: { t: number; o: number; h: number; l: number; c: number; v: number; a: number }[] = [{ t: m, o: 100, h: 101, l: 99, c: 100, v: 10, a: 0.1 }];
+  assert.ok(applyTradeToMin1(s, { p: 102, v: 5, T: 1, O: 3, t: m + 1_000 }, 0.0001));
+  assert.deepEqual([s[0].c, s[0].h, s[0].l, s[0].v], [102, 102, 99, 15]);
+  assert.ok(Math.abs(s[0].a - (0.1 + 102 * 5 * 0.0001)) < 1e-12);
+  assert.ok(applyTradeToMin1(s, { p: 98, v: 1, T: 2, O: 3, t: m + 60_500 }, null));
+  assert.deepEqual([s.length, s[1].o, s[1].l, s[1].c], [2, 102, 98, 98]);
+  assert.equal(applyTradeToMin1(s, { p: 1, v: 1, T: 1, O: 3, t: m - 120_000 }, null), false); // late: kline owns it
+  const empty: typeof s = [];
+  assert.ok(applyTradeToMin1(empty, { p: 5, v: 2, T: 1, O: 3, t: m + 30_000 }, null)); // live-only: first trade starts the series
+  assert.deepEqual([empty.length, empty[0].t, empty[0].o, empty[0].c], [1, m, 5, 5]);
+  assert.ok(applyTradeToMin1(empty, { p: 6, v: 1, T: 1, O: 3, t: m + 10 * 60_000 }, null)); // quiet coin: skipped minutes
+  assert.deepEqual([empty.length, empty[1].o, empty[1].c], [2, 5, 6]);
+  assert.ok(touchMin1Price(s, 97, m + 61_000));
+  assert.deepEqual([s[1].c, s[1].l, s[1].v], [97, 97, 1]);
+});
+check("ContractFeed: one push.deal mutates 1M, 10S and 1S and fires onTick BEFORE the 250ms snapshot; push.ticker moves all three", () => {
+  const now = Date.now();
+  const m = Math.floor(now / 60_000) * 60_000;
+  const feed = new ContractFeed("BTC_USDT");
+  const f = feed as unknown as { applyDetail: (d: unknown) => void; onMessage: (msg: unknown) => void };
+  f.applyDetail({
+    symbol: "BTC_USDT", source: "MEXC", volumeUnit: "contracts", baseCoin: "BTC", contractSize: 0.0001, priceScale: 1,
+    ticker: { lastPrice: 60_000, fairPrice: 60_000, indexPrice: 60_000, fundingRate: 0, amount24: 1, volume24: 1, riseFallRate: 0, high24Price: 60_000, lower24Price: 60_000, holdVol: 0, timestamp: now - 5_000 },
+    klines: [{ timestamp: m, open: 60_000, high: 60_010, low: 59_990, close: 60_000, vol: 10, amount: 60 }],
+    trades: [], generatedAt: now,
+  });
+  let ticks = 0;
+  const off = feed.onTick(() => ticks++);
+  const snapBefore = feed.getSnapshot();
+  f.onMessage({ channel: "push.deal", symbol: "BTC_USDT", data: [{ p: 60_123.5, v: 7, T: 1, O: 1, t: now }] });
+  const v = feed.live();
+  assert.equal(ticks, 1);
+  assert.deepEqual([v.min1.at(-1)!.c, v.sec10.at(-1)!.c, v.sec1.at(-1)!.c, v.price], [60_123.5, 60_123.5, 60_123.5, 60_123.5]);
+  assert.equal(v.min1.at(-1)!.h, 60_123.5);
+  assert.equal(feed.getSnapshot(), snapBefore, "React snapshot untouched until the 250ms flush");
+  f.onMessage({ channel: "push.ticker", symbol: "BTC_USDT", data: { lastPrice: 60_050, timestamp: now + 10 } });
+  const w = feed.live();
+  assert.equal(ticks, 2);
+  assert.deepEqual([w.min1.at(-1)!.c, w.sec10.at(-1)!.c, w.sec1.at(-1)!.c, w.price], [60_050, 60_050, 60_050, 60_050]);
+  f.onMessage({ channel: "push.deal", symbol: "ETH_USDT", data: [{ p: 1, v: 1, T: 1, t: now }] });
+  assert.equal(ticks, 2, "other symbols ignored");
+  off();
+});
+check("leaderboard rows: clamp 20..50, default 25, junk -> fallback", () => {
+  assert.equal(parseLeaderboardLimit(null), 25);
+  assert.deepEqual(["33", "10", "99", "20", "50", "35.7", "abc", "", "1e9", "-5"].map((x) => parseLeaderboardLimit(x)), [33, 20, 50, 20, 50, 35, 25, 25, 50, 20]);
+  assert.equal(clampLeaderboardLimit("x", 40), 40);
+  assert.equal(clampLeaderboardLimit(Number.NaN), 25);
+});
 
 void asyncChain.then(() => {
   console.log(`\n${passed} passed, ${failures.length} failed`);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   THEMES,
   useBgPriceSetting,
@@ -13,10 +13,11 @@ import {
 import { useContractFeed } from "@/hooks/useContractFeed";
 import { useCrossExchangeLiquidations } from "@/hooks/useCrossExchangeLiquidations";
 import { playLongLiqPing, playShortLiqPing, unlockAudio } from "@/lib/audio";
-import { calculateBiasScore, type BiasDeal } from "@/lib/biasScore";
-import type { ContractSeed, ContractSnapshot } from "@/lib/contractFeed";
+import { calculateBiasScore, type BiasDeal, type BiasResult } from "@/lib/biasScore";
+import type { ContractFeed, ContractSeed, ContractSnapshot } from "@/lib/contractFeed";
+import type { Trade } from "@/lib/candles";
+import type { Candle } from "@/lib/types";
 import { fmtPct, fmtUsd1, makePriceFormatter } from "@/lib/format";
-import { SOURCE_BY_ID } from "@/lib/liqSources";
 import type { ContractTicker, HistorySource } from "@/lib/types";
 import { DirectionalBiasBar } from "./DirectionalBiasBar";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -40,35 +41,85 @@ const CHART_TFS = [
   { value: "1S", label: "1S", hint: "1-second candles from recent + live trades (last 3m)" },
 ] as const;
 
+type PriceDir = -1 | 0 | 1;
+const DIR_CLASS: Record<PriceDir, string> = { 1: "text-gain", [-1]: "text-loss", 0: "text-fg" };
+
 /**
- * Live last price. Its color follows the direction of the latest tick, and a hairline-free
- * background flash re-triggers on every change. Uses React's "adjust state while rendering"
- * pattern to compare with the previous value, so there are no effects and no reads of refs
- * during render.
+ * Live last price, painted straight into the DOM. Every push.deal / push.ticker schedules one
+ * requestAnimationFrame that writes `textContent` and the direction class through refs, so the
+ * headline moves on the very next frame instead of waiting for the 250ms React flush. React
+ * renders this element once and never re-renders its text (it has no text children), so the two
+ * paths can't fight. Each change re-triggers the background flash by alternating between two
+ * identical keyframe classes (restarts the animation without forcing a layout).
  */
-function LivePrice({ value, text }: { value: number | null; text: string }) {
-  const [prev, setPrev] = useState(value);
-  const [tick, setTick] = useState<{ dir: -1 | 0 | 1; seq: number }>({ dir: 0, seq: 0 });
-  if (value !== prev) {
-    setPrev(value);
-    if (value !== null && prev !== null) setTick({ dir: value > prev ? 1 : -1, seq: tick.seq + 1 });
-  }
+function LivePrice({ live, value, format }: { live: ContractFeed | null; value: number | null; format: (p: number) => string }) {
+  const rootRef = useRef<HTMLSpanElement>(null);
+  const priceTextRef = useRef<HTMLSpanElement>(null);
+  const flashRef = useRef<HTMLSpanElement>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const shownRef = useRef<{ price: number | null; text: string; dir: PriceDir; flips: number }>({ price: null, text: "", dir: 0, flips: 0 });
+  const formatRef = useRef(format);
+  const valueRef = useRef(value);
+
+  const paint = useCallback(() => {
+    rafIdRef.current = null;
+    const root = rootRef.current;
+    const textEl = priceTextRef.current;
+    const flash = flashRef.current;
+    if (!root || !textEl || !flash) return;
+    const price = live?.live().price ?? valueRef.current;
+    const shown = shownRef.current;
+    const text = price !== null && price > 0 ? formatRef.current(price) : "—";
+    if (text !== shown.text) textEl.textContent = text;
+    if (price !== shown.price && price !== null && shown.price !== null) {
+      const dir: PriceDir = price > shown.price ? 1 : -1;
+      if (dir !== shown.dir) {
+        root.classList.remove(DIR_CLASS[shown.dir]);
+        root.classList.add(DIR_CLASS[dir]);
+      }
+      shown.flips++;
+      const alt = shown.flips % 2 ? "" : "-alt";
+      flash.className = `pointer-events-none absolute -inset-x-1 -inset-y-0.5 ${dir > 0 ? "flash-gain" : "flash-loss"}${alt}`;
+      shown.dir = dir;
+      root.dataset.dir = String(dir);
+    }
+    if (price !== shown.price) root.dataset.price = price === null ? "" : String(price);
+    shown.price = price;
+    shown.text = text;
+  }, [live]);
+
+  const scheduleDraw = useCallback(() => {
+    if (!rafIdRef.current) rafIdRef.current = requestAnimationFrame(paint);
+  }, [paint]);
+
+  // React-side changes (hydration, format precision) repaint too; the first paint is synchronous.
+  useLayoutEffect(() => {
+    formatRef.current = format;
+    valueRef.current = value;
+    shownRef.current.text = ""; // force the text write (precision may have changed)
+    if (shownRef.current.price === null) paint();
+    else scheduleDraw();
+  }, [format, value, paint, scheduleDraw]);
+
+  useEffect(() => {
+    if (!live) return;
+    const off = live.onTick(scheduleDraw);
+    return () => {
+      off();
+      if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    };
+  }, [live, scheduleDraw]);
+
   return (
     <span
+      ref={rootRef}
       data-testid="drawer-price"
-      className={cx(
-        "num relative block whitespace-nowrap text-lg font-semibold leading-none tracking-tight tabular-nums sm:text-2xl",
-        tick.dir > 0 ? "text-gain" : tick.dir < 0 ? "text-loss" : "text-fg",
-      )}
+      data-dir="0"
+      className="num relative block whitespace-nowrap text-lg font-semibold leading-none tracking-tight tabular-nums text-fg sm:text-2xl"
     >
-      {tick.seq > 0 && (
-        <span
-          key={tick.seq}
-          aria-hidden
-          className={cx("pointer-events-none absolute -inset-x-1 -inset-y-0.5", tick.dir > 0 ? "flash-gain" : "flash-loss")}
-        />
-      )}
-      <span className="relative">{text}</span>
+      <span ref={flashRef} aria-hidden className="pointer-events-none absolute -inset-x-1 -inset-y-0.5" />
+      <span ref={priceTextRef} className="relative" data-testid="drawer-price-text" />
     </span>
   );
 }
@@ -104,7 +155,15 @@ function MetaCell({
  * ≤ 44px tall and fits a 12-character sub-cent price at 360px. From sm up it gets more
  * padding, a larger price and full labels.
  */
-function PriceStrip({ ticker: t, priceScale }: { ticker: ContractTicker | null; priceScale: number | null }) {
+function PriceStrip({
+  ticker: t,
+  priceScale,
+  live,
+}: {
+  ticker: ContractTicker | null;
+  priceScale: number | null;
+  live: ContractFeed | null;
+}) {
   const fmt = useMemo(() => makePriceFormatter(t?.lastPrice ?? 0, priceScale), [t?.lastPrice, priceScale]);
   const change = t ? t.riseFallRate * 100 : null;
   const funding = t ? t.fundingRate * 100 : null;
@@ -114,7 +173,7 @@ function PriceStrip({ ticker: t, priceScale }: { ticker: ContractTicker | null; 
       className="flex items-center justify-between gap-2 border-b border-line px-3 py-1.5 sm:flex-row sm:items-center sm:justify-between sm:px-4 sm:py-2.5"
     >
       <div data-testid="drawer-price-block" className="shrink-0">
-        <LivePrice value={t?.lastPrice ?? null} text={t ? fmt(t.lastPrice) : "—"} />
+        <LivePrice live={live} value={t?.lastPrice ?? null} format={fmt} />
         <div
           className={cx(
             "num mt-px whitespace-nowrap text-[11px] leading-[12px] tabular-nums sm:mt-1",
@@ -264,7 +323,7 @@ function DrawerSettings() {
 }
 
 export function ContractDrawer({ symbol, seed = null, onClose }: { symbol: string; seed?: ContractSeed | null; onClose: () => void }) {
-  const feed = useContractFeed(symbol, seed);
+  const [feed, liveFeed] = useContractFeed(symbol, seed);
   const closeRef = useRef<HTMLButtonElement>(null);
   // Liquidation pings only fire for events received after this moment. The drawer is keyed by
   // symbol, so switching contracts remounts it and re-arms the guard.
@@ -351,7 +410,7 @@ export function ContractDrawer({ symbol, seed = null, onClose }: { symbol: strin
               </div>
             )}
           >
-            <InspectorBody symbol={symbol} feed={feed} drawerOpenedAtRef={drawerOpenedAtRef} />
+            <InspectorBody symbol={symbol} feed={feed} live={liveFeed} drawerOpenedAtRef={drawerOpenedAtRef} />
           </ErrorBoundary>
         )}
       </div>
@@ -362,10 +421,12 @@ export function ContractDrawer({ symbol, seed = null, onClose }: { symbol: strin
 function InspectorBody({
   symbol,
   feed,
+  live,
   drawerOpenedAtRef,
 }: {
   symbol: string;
   feed: ContractSnapshot;
+  live: ContractFeed;
   drawerOpenedAtRef: RefObject<number>;
 }) {
   const { volume } = useAudioVolume();
@@ -381,34 +442,16 @@ function InspectorBody({
   });
   const [tf, setTf] = useState<ChartTimeframe>("1M");
 
-  // Rolling 15-minute deal buffer for this contract (REST history + live push.deal, intent fields
-  // kept). The window end is the newest known event, not Date.now(), so render stays pure.
-  const deals15m = useMemo(() => {
-    const lastDeal = feed.deals.length ? feed.deals[feed.deals.length - 1].t : 0;
-    const lastCandle = feed.min1.length ? feed.min1[feed.min1.length - 1].t + 59_999 : 0;
-    const from = Math.max(lastDeal, lastCandle) - 900_000;
-    const out: BiasDeal[] = [];
-    for (const d of feed.deals) {
-      if (d.t >= from) out.push({ price: d.p, vol: d.v, side: d.T === 2 ? 2 : 1, openFlag: d.O, timestampMs: d.t });
-    }
-    return out;
-  }, [feed.deals, feed.min1]);
-
-  const latestPrice = feed.ticker?.lastPrice ?? feed.min1[feed.min1.length - 1]?.c ?? 0;
-  const amount24 = feed.ticker?.amount24 ?? 0;
-  const bias = useMemo(
-    () =>
-      calculateBiasScore({
-        candles: feed.min1,
-        deals: deals15m,
-        latestPrice,
-        amount24,
-        shortLiqUsd15m: liqs.shortLiqUsd15m,
-        longLiqUsd15m: liqs.longLiqUsd15m,
-        liqVwap15m: liqs.liqVwap15m,
-      }),
-    [feed.min1, deals15m, latestPrice, amount24, liqs.shortLiqUsd15m, liqs.longLiqUsd15m, liqs.liqVwap15m],
-  );
+  // 15M flow bias: orderflow math runs on its own 250ms cadence, never inside a frame or a render.
+  const bias = useThrottledBias({
+    min1: feed.min1,
+    deals: feed.deals,
+    latestPrice: feed.ticker?.lastPrice ?? feed.min1[feed.min1.length - 1]?.c ?? 0,
+    amount24: feed.ticker?.amount24 ?? 0,
+    shortLiqUsd15m: liqs.shortLiqUsd15m,
+    longLiqUsd15m: liqs.longLiqUsd15m,
+    liqVwap15m: liqs.liqVwap15m,
+  });
 
   // Same decimals as the price strip, so the watermark matches the headline price exactly.
   const chartFmt = useMemo(
@@ -417,13 +460,13 @@ function InspectorBody({
   );
   // Rolling 15m window + session tape (the bucketing dedupes by id). Stable between flushes.
   const liqEvents = useMemo(() => [...liqs.windowEvents, ...liqs.tape], [liqs.windowEvents, liqs.tape]);
-  // The LIQ bias component is "live" once any forced-liquidation source (not taker flow) is connected.
-  const liqReady = liqs.enabled.some((id) => SOURCE_BY_ID[id].kind === "LIQUIDATION" && liqs.status[id] === "open");
+  // The LIQ bias component is "live" once any liquidation source is connected.
+  const liqReady = liqs.enabled.some((id) => liqs.status[id] === "open");
 
   return (
     <>
       {/* Price + 2x2 ticker strip (single row at all widths) */}
-      <PriceStrip ticker={feed.ticker} priceScale={feed.detail?.priceScale ?? null} />
+      <PriceStrip ticker={feed.ticker} priceScale={feed.detail?.priceScale ?? null} live={live} />
 
       {/* Bias */}
       <div className="border-b border-line px-2 pb-3 pt-2.5 sm:px-3">
@@ -445,6 +488,7 @@ function InspectorBody({
           smooth={smooth}
           liqOverlay={liqOverlay}
           liquidations={liqEvents}
+          live={live}
           emptyLabel={
             feed.status === "loading" ? `Loading ${symbol}…` : tf === "1M" ? "No candles" : "Waiting for trades…"
           }
@@ -457,4 +501,69 @@ function InspectorBody({
       </div>
     </>
   );
+}
+
+interface BiasInputs {
+  min1: readonly Candle[];
+  deals: readonly Trade[];
+  latestPrice: number;
+  amount24: number;
+  shortLiqUsd15m: number;
+  longLiqUsd15m: number;
+  liqVwap15m: number;
+}
+
+const BIAS_MS = 250;
+
+/** Rolling 15-minute window of the deal log (REST history + live push.deal, intent fields kept). */
+function biasFrom(i: BiasInputs): BiasResult {
+  const lastDeal = i.deals.length ? i.deals[i.deals.length - 1].t : 0;
+  const lastCandle = i.min1.length ? i.min1[i.min1.length - 1].t + 59_999 : 0;
+  // Window end = newest known event, not the wall clock, so the result is reproducible.
+  const from = Math.max(lastDeal, lastCandle) - 900_000;
+  const deals: BiasDeal[] = [];
+  for (const d of i.deals) {
+    if (d.t >= from) deals.push({ price: d.p, vol: d.v, side: d.T === 2 ? 2 : 1, openFlag: d.O, timestampMs: d.t });
+  }
+  return calculateBiasScore({
+    candles: i.min1,
+    deals,
+    latestPrice: i.latestPrice,
+    amount24: i.amount24,
+    shortLiqUsd15m: i.shortLiqUsd15m,
+    longLiqUsd15m: i.longLiqUsd15m,
+    liqVwap15m: i.liqVwap15m,
+  });
+}
+
+const sameInputs = (a: BiasInputs, b: BiasInputs) =>
+  a.min1 === b.min1 &&
+  a.deals === b.deals &&
+  a.latestPrice === b.latestPrice &&
+  a.amount24 === b.amount24 &&
+  a.shortLiqUsd15m === b.shortLiqUsd15m &&
+  a.longLiqUsd15m === b.longLiqUsd15m &&
+  a.liqVwap15m === b.liqVwap15m;
+
+/**
+ * calculateBiasScore on a fixed 250ms interval (and once on mount), decoupled from rendering: the
+ * latest inputs are parked in a ref and the score is only recomputed when one of them changed.
+ */
+function useThrottledBias(inputs: BiasInputs): BiasResult {
+  const [bias, setBias] = useState(() => biasFrom(inputs));
+  const latestRef = useRef(inputs);
+  const usedRef = useRef(inputs);
+  useLayoutEffect(() => {
+    latestRef.current = inputs;
+  });
+  useEffect(() => {
+    const id = setInterval(() => {
+      const cur = latestRef.current;
+      if (sameInputs(cur, usedRef.current)) return;
+      usedRef.current = cur;
+      setBias(biasFrom(cur));
+    }, BIAS_MS);
+    return () => clearInterval(id);
+  }, []);
+  return bias;
 }

@@ -2,18 +2,8 @@ import { MAX_NOTIONAL_USD, MAX_QTY, positiveNum, priceNum, safeJsonParse, saneTs
 import { stripMultiplier } from "./symbol.ts";
 
 /** Short venue code shown in the tape. */
-export type Exchange = "BN" | "OKX" | "BYB" | "BG" | "GATE" | "KRK" | "HTX" | "DYDX" | "BLO";
-export const EXCHANGES: readonly Exchange[] = ["BN", "OKX", "BYB", "BG", "GATE", "KRK", "HTX", "DYDX", "BLO"] as const;
-
-/**
- * LIQUIDATION: a forced liquidation (tape, chart overlay bars, pings, 15m LIQ totals and bias).
- * TAKER_FLOW: a large public taker fill from a venue without a public liquidation stream (BloFin).
- * Tape only; it never enters liquidation totals, chart bars, pings or the LIQ bias score.
- */
-export type LiqKind = "LIQUIDATION" | "TAKER_FLOW";
-
-/** BloFin taker fills below this notional are ignored. */
-export const FLOW_MIN_USD = 1_000;
+export type Exchange = "BN" | "OKX" | "BYB" | "BG" | "GATE" | "KRK" | "HTX" | "DYDX";
+export const EXCHANGES: readonly Exchange[] = ["BN", "OKX", "BYB", "BG", "GATE", "KRK", "HTX", "DYDX"] as const;
 
 /** LONG = a long position was force-closed (bearish forced sell). SHORT = a short was force-closed (bullish forced buy). */
 export type LiqSide = "LONG" | "SHORT";
@@ -21,7 +11,6 @@ export type LiqSide = "LONG" | "SHORT";
 export interface LiqEvent {
   id: string;
   exchange: Exchange;
-  kind: LiqKind;
   side: LiqSide;
   /** Exchange-native instrument, e.g. BTCUSDT / BTC-USDT-SWAP. */
   instrument: string;
@@ -77,7 +66,7 @@ export function instrumentBase(code: string): string {
     /^([A-Z0-9]+?)(?:USDT|USDC|USD_PERP)$/.exec(c) ?? // Binance / Bybit / Bitget: BTCUSDT
     /^([A-Z0-9]+)-(?:USDT|USDC|USD)-SWAP$/.exec(c) ?? // OKX: BTC-USDT-SWAP
     /^([A-Z0-9]+)_USDT$/.exec(c) ?? // Gate: BTC_USDT
-    /^([A-Z0-9]+)-(?:USDT|USD)$/.exec(c); // HTX / BloFin: BTC-USDT, dYdX: BTC-USD
+    /^([A-Z0-9]+)-(?:USDT|USD)$/.exec(c); // HTX: BTC-USDT, dYdX: BTC-USD
   return m ? stripMultiplier(m[1]) : "";
 }
 
@@ -107,7 +96,6 @@ export function parseBinanceForceOrder(raw: unknown, base: string): LiqEvent[] {
     out.push({
       id: `BN:${s}:${ts}:${o.S}:${qty}`,
       exchange: "BN",
-      kind: "LIQUIDATION",
       side,
       instrument: s,
       usd: price * qty,
@@ -143,7 +131,6 @@ export function parseBybitLiquidation(raw: unknown, base: string): LiqEvent[] {
     out.push({
       id: `BYB:${s}:${ts}:${d.S}:${qty}`,
       exchange: "BYB",
-      kind: "LIQUIDATION",
       side,
       instrument: s,
       usd: price * qty,
@@ -215,8 +202,7 @@ export function parseOkxLiquidation(raw: unknown, base: string, ctVals: OkxCtVal
       out.push({
         id: `OKX:${instId}:${ts}:${x.side}:${sz}`,
         exchange: "OKX",
-        kind: "LIQUIDATION",
-        side,
+          side,
         instrument: instId,
         usd,
         price: px,
@@ -233,7 +219,6 @@ export function parseOkxLiquidation(raw: unknown, base: string, ctVals: OkxCtVal
 /* ------------------------------------------------------------------ */
 function event(
   exchange: Exchange,
-  kind: LiqKind,
   side: LiqSide,
   instrument: string,
   usd: number,
@@ -244,7 +229,7 @@ function event(
   if (!saneUsd(usd) || !(price > 0)) return null;
   const receivedAt = Date.now();
   const ts = eventTs(tsCandidates, receivedAt);
-  return { id: `${exchange}:${instrument}:${idPart}`, exchange, kind, side, instrument, usd, price, ts, receivedAt };
+  return { id: `${exchange}:${instrument}:${idPart}`, exchange, side, instrument, usd, price, ts, receivedAt };
 }
 
 /* ------------------------------------------------------------------ */
@@ -266,7 +251,7 @@ export function parseBitgetLiquidation(raw: unknown, base: string): LiqEvent[] {
     const price = priceNum(d.price);
     const usd = positiveNum(d.amount, MAX_NOTIONAL_USD);
     if (!side || !price || !usd) continue;
-    const e = event("BG", "LIQUIDATION", side, s, usd, price, [d.ts, msg.ts], `${str(d.ts)}:${d.side}:${usd}`);
+    const e = event("BG", side, s, usd, price, [d.ts, msg.ts], `${str(d.ts)}:${d.side}:${usd}`);
     if (e) out.push(e);
   }
   return out;
@@ -294,7 +279,6 @@ export function parseGateLiquidation(raw: unknown, base: string, quantoMultiplie
     if (!Number.isFinite(size) || size === 0 || Math.abs(size) > MAX_QTY || !price) continue;
     const e = event(
       "GATE",
-      "LIQUIDATION",
       size < 0 ? "LONG" : "SHORT",
       c,
       Math.abs(size) * quantoMultiplier * price,
@@ -331,7 +315,7 @@ export function parseKrakenLiquidation(raw: unknown, base: string): LiqEvent[] {
     const price = priceNum(d.price);
     const qty = qtyNum(d.qty);
     if (!side || !price || !qty) continue;
-    const e = event("KRK", "LIQUIDATION", side, p, qty * price, price, [d.time], str(d.uid) ?? `${str(d.time)}:${qty}`);
+    const e = event("KRK", side, p, qty * price, price, [d.time], str(d.uid) ?? `${str(d.time)}:${qty}`);
     if (e) out.push(e);
   }
   return out;
@@ -359,7 +343,7 @@ export function parseHtxLiquidation(raw: unknown, base: string): LiqEvent[] {
     const price = priceNum(d.price);
     if (!side || !price) continue;
     const usd = positiveNum(d.trade_turnover, MAX_NOTIONAL_USD) ?? (qtyNum(d.amount) ?? 0) * price;
-    const e = event("HTX", "LIQUIDATION", side, c, usd, price, [d.created_at, msg.ts], `${str(d.created_at)}:${d.direction}:${str(d.volume)}`);
+    const e = event("HTX", side, c, usd, price, [d.created_at, msg.ts], `${str(d.created_at)}:${d.direction}:${str(d.volume)}`);
     if (e) out.push(e);
   }
   return out;
@@ -394,52 +378,10 @@ export function parseDydxLiquidation(raw: unknown, base: string): LiqEvent[] {
     const size = qtyNum(t.size);
     if (!side || !price || !size) continue;
     const created = typeof t.createdAt === "string" && t.createdAt.length <= 40 ? Date.parse(t.createdAt) : Number.NaN;
-    const e = event("DYDX", "LIQUIDATION", side, market, size * price, price, [created], str(t.id) ?? `${t.createdAt}:${size}`);
+    const e = event("DYDX", side, market, size * price, price, [created], str(t.id) ?? `${t.createdAt}:${size}`);
     if (e) out.push(e);
   }
   return out;
-}
-
-/* ------------------------------------------------------------------ */
-/* BloFin: wss://openapi.blofin.com/ws/public, channel trades (PUBLIC TAKER FLOW, not liquidations) */
-/* {"arg":{"channel":"trades","instId":"BTC-USDT"},"data":[{"instId":"BTC-USDT","tradeId":"..",     */
-/*  "price":"60302.7","size":"15","side":"sell","ts":"1795983932569"}]}                              */
-/* size is in contracts: USD = size x price x contractValue (GET /api/v1/market/instruments).        */
-/* Fills >= FLOW_MIN_USD become TAKER_FLOW events: sell -> "LONG" side (SELL FLOW), buy -> "SHORT".  */
-/* ------------------------------------------------------------------ */
-export function parseBlofinTrades(raw: unknown, base: string, contractValue: number): LiqEvent[] {
-  const msg = parse(raw);
-  if (!isObj(msg) || !isObj(msg.arg) || msg.arg.channel !== "trades" || !Array.isArray(msg.data)) return [];
-  const cv = Number.isFinite(contractValue) && contractValue > 0 ? contractValue : 1;
-  const out: LiqEvent[] = [];
-  for (const d of msg.data) {
-    if (!isObj(d)) continue;
-    const inst = str(d.instId);
-    if (!inst || instrumentBase(inst) !== base) continue;
-    const side = d.side === "sell" ? "LONG" : d.side === "buy" ? "SHORT" : null;
-    const price = priceNum(d.price);
-    const size = qtyNum(d.size);
-    if (!side || !price || !size) continue;
-    const usd = size * price * cv;
-    if (!(usd >= FLOW_MIN_USD)) continue;
-    const e = event("BLO", "TAKER_FLOW", side, inst, usd, price, [d.ts], str(d.tradeId) ?? `${str(d.ts)}:${size}`);
-    if (e) out.push(e);
-  }
-  return out;
-}
-
-/** contractValue per instId from BloFin's instruments list (SWAP). */
-export function parseBlofinInstruments(raw: unknown): Map<string, number> {
-  const msg = parse(raw);
-  const map = new Map<string, number>();
-  if (!isObj(msg) || !Array.isArray(msg.data)) return map;
-  for (const d of msg.data) {
-    if (!isObj(d)) continue;
-    const id = str(d.instId);
-    const cv = positiveNum(d.contractValue, 1e12);
-    if (id && cv && id.length <= 40) map.set(id, cv);
-  }
-  return map;
 }
 
 /** quanto_multiplier from GET /api/v4/futures/usdt/contracts/{contract}; null when not listed. */
@@ -493,7 +435,6 @@ export class LiqRollup {
   private buckets = new Map<number, { longUsd: number; shortUsd: number; count: number; pv: number }>();
 
   add(e: LiqEvent): void {
-    if (e.kind === "TAKER_FLOW") return; // forced-liquidation metrics only
     if (!(e.usd > 0) || !Number.isFinite(e.usd) || !(e.price > 0)) return;
     const k = Math.floor(e.ts / 1000);
     let b = this.buckets.get(k);
@@ -557,7 +498,7 @@ export function selectLivePings(events: readonly LiqEvent[], openedAt: number, s
   if (!soundEnabled || openedAt <= 0) return [];
   const out: LiqSide[] = [];
   for (const e of events) {
-    if (e.kind !== "TAKER_FLOW" && e.receivedAt >= openedAt) out.push(e.side);
+    if (e.receivedAt >= openedAt) out.push(e.side);
     if (out.length >= MAX_PINGS_PER_BATCH) break; // the audio backlog would drop the rest anyway
   }
   return out;

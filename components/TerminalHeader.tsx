@@ -2,8 +2,8 @@
 
 import { TIMEFRAMES, type Timeframe } from "@/lib/types";
 import { ContractLookup } from "./ContractLookup";
-import { ROW_LIMITS, THEMES, type RowLimit, type Theme } from "@/hooks/useAppSettings";
-import { DataSourcesSection, SettingsAction, SettingsDivider, SettingsPopover, SettingsRow, VolumeControl } from "./SettingsPopover";
+import { THEMES, type Theme } from "@/hooks/useAppSettings";
+import { DataSourcesSection, LeaderboardRowsControl, SettingsAction, SettingsDivider, SettingsPopover, SettingsRow, VolumeControl } from "./SettingsPopover";
 import { Kbd, SegmentedControl } from "./ui/primitives";
 
 export const MIN_VOLUMES = ["0", "1000000", "5000000", "25000000"] as const;
@@ -15,20 +15,13 @@ const MIN_VOL_OPTS = [
   { value: "25000000", label: ">$25M" },
 ] as const satisfies ReadonlyArray<{ value: MinVolume; label: string }>;
 
-export { ROW_LIMITS, type RowLimit, type Theme };
-const LIMIT_OPTS = [
-  { value: "25", label: "Top 25" },
-  { value: "50", label: "Top 50" },
-  { value: "all", label: "All" },
-] as const satisfies ReadonlyArray<{ value: RowLimit; label: string }>;
+export { type Theme };
 
 interface Props {
   timeframe: Timeframe;
   onTimeframe: (tf: Timeframe) => void;
   minVolume: MinVolume;
   onMinVolume: (v: MinVolume) => void;
-  limit: RowLimit;
-  onLimit: (v: RowLimit) => void;
   query: string;
   onQuery: (q: string) => void;
   theme: Theme;
@@ -94,7 +87,7 @@ export function TerminalHeader(p: Props) {
         </div>
 
         <div className="ml-auto flex shrink-0 items-center">
-          {/* Theme, alert volume, depth and the drawer's data sources live in the cog; live filters stay in the bar. */}
+          {/* Theme, alert volume, leaderboard rows and the drawer's data sources live in the cog; live filters stay in the bar. */}
           <SettingsPopover label="Scanner settings" testId="main-settings">
             <SettingsRow label="Theme" hint="Shortcut: T">
               <SegmentedControl
@@ -114,9 +107,7 @@ export function TerminalHeader(p: Props) {
               </SettingsAction>
             </SettingsRow>
             <SettingsDivider />
-            <SettingsRow label="Depth">
-              <SegmentedControl label="Leaderboard depth" value={p.limit} onChange={p.onLimit} options={LIMIT_OPTS} compact />
-            </SettingsRow>
+            <LeaderboardRowsControl />
             <SettingsDivider />
             <DataSourcesSection testIdPrefix="main-src" />
           </SettingsPopover>

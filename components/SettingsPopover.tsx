@@ -1,7 +1,14 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { useAudioVolume, useFeedSources } from "@/hooks/useAppSettings";
+import {
+  clampLeaderboardLimit,
+  LEADERBOARD_MAX,
+  LEADERBOARD_MIN,
+  useAudioVolume,
+  useFeedSources,
+  useLeaderboardLimit,
+} from "@/hooks/useAppSettings";
 import { unlockAudio } from "@/lib/audio";
 import { SOURCES, SOURCE_IDS, type SourceId } from "@/lib/liqSources";
 import { sourceStatusStore, type SourceStatus } from "@/lib/sourceStatus";
@@ -11,7 +18,7 @@ const OPEN_EVENT = "mx:open-settings";
 
 /**
  * Opens a SettingsPopover by its testId from elsewhere in the UI (e.g. the drawer's
- * "Sources (n/9)" button), optionally scrolling a section of the panel into view.
+ * "Sources (n/8)" button), optionally scrolling a section of the panel into view.
  */
 export function openSettings(testId: string, section?: string): void {
   window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: { testId, section } }));
@@ -28,7 +35,7 @@ function CogIcon() {
 }
 
 /**
- * Top-right settings cog: a 28×28 trigger with a 240px panel anchored to its right edge.
+ * Top-right settings cog: a 28×28 trigger with a 256px panel anchored to its right edge.
  *
  * Dismissal is layered. Click outside closes it. Escape closes the popover FIRST: a
  * capture-phase window listener runs before the app's bubble-phase Escape handler (which closes
@@ -116,7 +123,7 @@ export function SettingsPopover({
           aria-label={label}
           data-testid={`${testId}-panel`}
           // Capped to the viewport (the drawer cog holds ~20 rows) and scrollable inside.
-          className="num absolute right-0 top-full z-[60] mt-1 max-h-[calc(100dvh-96px)] w-[240px] overflow-y-auto overscroll-contain rounded-[3px] border border-line bg-panel py-1 text-[11.5px] tabular-nums"
+          className="num absolute right-0 top-full z-[60] mt-1 max-h-[calc(100dvh-96px)] w-[256px] overflow-y-auto overscroll-contain rounded-[3px] border border-line bg-panel py-1 text-[11.5px] tabular-nums"
         >
           {children}
         </div>
@@ -277,6 +284,87 @@ export function VolumeControl({ testIdPrefix = "volume" }: { testIdPrefix?: stri
   );
 }
 
+const LIMIT_PRESETS = [20, 35, 50] as const;
+
+/**
+ * "Leaderboard rows (20-50)": a typed count plus 20 / 35 / 50 quick-sets. Typing is free while
+ * focused (nothing is applied per keystroke); Enter or blur parses, clamps to 20..50 and persists
+ * (mexc_leaderboard_limit). Unparseable input reverts to the current value. Escape reverts too.
+ */
+export function LeaderboardRowsControl({ testIdPrefix = "lb-rows" }: { testIdPrefix?: string }) {
+  const [limit, setLimit] = useLeaderboardLimit();
+  const [draft, setDraft] = useState<string | null>(null); // non-null only while editing
+  const inputId = useId();
+  const commit = (raw: string) => {
+    const v = clampLeaderboardLimit(raw, limit);
+    setLimit(v);
+    setDraft(null);
+    return v;
+  };
+  return (
+    <div data-section="leaderboard-rows" data-testid={`${testIdPrefix}-control`}>
+      <label htmlFor={inputId} className="block px-2.5 pt-1.5 text-[9.5px] uppercase tracking-wider text-fg-3">
+        Leaderboard rows ({LEADERBOARD_MIN}-{LEADERBOARD_MAX})
+      </label>
+      <div className="flex h-9 items-center gap-1.5 px-2.5">
+        <input
+          id={inputId}
+          type="number"
+          inputMode="numeric"
+          min={LEADERBOARD_MIN}
+          max={LEADERBOARD_MAX}
+          step={1}
+          value={draft ?? String(limit)}
+          onFocus={(e) => {
+            setDraft(String(limit));
+            e.currentTarget.select();
+          }}
+          onChange={(e) => setDraft(e.target.value.slice(0, 6))}
+          onBlur={(e) => commit(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              const v = commit(e.currentTarget.value);
+              setDraft(String(v)); // stay in edit mode, showing the clamped value
+            } else if (e.key === "Escape" && draft !== null) {
+              e.stopPropagation(); // revert the edit; a second Escape closes the popover
+              e.nativeEvent.stopImmediatePropagation();
+              setDraft(String(limit));
+            }
+          }}
+          aria-describedby={`${inputId}-hint`}
+          data-testid={`${testIdPrefix}-input`}
+          className="h-7 w-16 rounded-[3px] border border-line bg-canvas px-1.5 text-right font-mono text-xs tabular-nums text-fg outline-none focus:border-line-strong [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        />
+        <div className="flex items-center gap-1" role="group" aria-label="Quick set leaderboard rows">
+          {LIMIT_PRESETS.map((n) => (
+            <button
+              key={n}
+              type="button"
+              aria-pressed={limit === n}
+              aria-label={`Show ${n} rows`}
+              data-testid={`${testIdPrefix}-preset-${n}`}
+              onClick={() => {
+                setLimit(n);
+                setDraft(null);
+              }}
+              className={cx(
+                "inline-flex h-6 min-w-[1.9rem] items-center justify-center rounded-[3px] border px-1 font-mono text-[10.5px] tabular-nums hover:bg-row-hover",
+                limit === n ? "border-line-strong text-fg" : "border-line text-fg-3",
+              )}
+            >
+              {n}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p id={`${inputId}-hint`} className="sr-only">
+        Rows shown in both Top Gainers and Top Losers. Press Enter or leave the field to apply.
+      </p>
+    </div>
+  );
+}
+
 const DOT: Record<SourceStatus, string> = {
   open: "bg-gain",
   connecting: "bg-alert",
@@ -296,9 +384,9 @@ const STATUS_TEXT: Record<SourceStatus, string> = {
 };
 
 /**
- * "Data Sources (n/9)": All / None, one switch per cross-exchange source and a live connection dot
+ * "Liquidation Sources (n/8)": All / None, one switch per cross-exchange source and a live connection dot
  * (green connected, amber connecting, muted idle/off) while a drawer feed is running. Rendered in
- * both cogs against the same persisted set (mexc_feed_sources_v2), so they always agree.
+ * both cogs against the same persisted set (mexc_liq_sources_v3), so they always agree.
  */
 export function DataSourcesSection({ testIdPrefix }: { testIdPrefix: string }) {
   const { enabled, isOn, toggle, setAll, setNone } = useFeedSources();
@@ -306,24 +394,24 @@ export function DataSourcesSection({ testIdPrefix }: { testIdPrefix: string }) {
   return (
     <div data-section="sources" data-testid={`${testIdPrefix}-sources`}>
       <div className="flex h-8 items-center justify-between gap-2 px-2.5">
-        <span className="text-[9.5px] uppercase tracking-wider text-fg-3" data-testid={`${testIdPrefix}-sources-count`}>
-          Data Sources ({enabled.length}/{SOURCE_IDS.length})
+        <span className="whitespace-nowrap text-[9.5px] uppercase tracking-wider text-fg-3" data-testid={`${testIdPrefix}-sources-count`}>
+          Liquidation Sources ({enabled.length}/{SOURCE_IDS.length})
         </span>
         <div className="flex items-center gap-1">
-          <SettingsAction label="Enable all data sources" testId={`${testIdPrefix}-sources-all`} onClick={setAll}>
+          <SettingsAction label="Enable all liquidation sources" testId={`${testIdPrefix}-sources-all`} onClick={setAll}>
             All
           </SettingsAction>
-          <SettingsAction label="Disable all data sources" testId={`${testIdPrefix}-sources-none`} onClick={setNone}>
+          <SettingsAction label="Disable all liquidation sources" testId={`${testIdPrefix}-sources-none`} onClick={setNone}>
             None
           </SettingsAction>
         </div>
       </div>
-      <div className="max-h-[172px] overflow-y-auto overscroll-contain border-y border-line" role="group" aria-label="Data sources">
+      <div className="max-h-[172px] overflow-y-auto overscroll-contain border-y border-line" role="group" aria-label="Liquidation sources">
         {SOURCES.map((src) => {
           const on = isOn(src.id);
           const st: SourceStatus = on && live.active ? live.status[src.id] : "idle";
           const note = on ? live.notes[src.id] : undefined;
-          const title = `${src.label}: ${on ? STATUS_TEXT[st] : "off"}${note ? ` (${note})` : ""}${src.kind === "TAKER_FLOW" ? " · public taker flow, not liquidations" : ""}`;
+          const title = `${src.label}: ${on ? STATUS_TEXT[st] : "off"}${note ? ` (${note})` : ""}`;
           return (
             <div key={src.id} className="flex h-7 items-center justify-between gap-2 px-2.5" title={title}>
               <span className="flex min-w-0 items-center gap-1.5">
@@ -336,7 +424,7 @@ export function DataSourcesSection({ testIdPrefix }: { testIdPrefix: string }) {
                 <span className={cx("truncate", on ? "text-fg-2" : "text-fg-3")}>{src.label}</span>
               </span>
               <SettingsSwitch
-                label={`${src.label} data source`}
+                label={`${src.label} liquidation source`}
                 testId={`${testIdPrefix}-source-${src.id}`}
                 checked={on}
                 onChange={(v) => toggle(src.id as SourceId, v)}

@@ -6,8 +6,6 @@ import { sourceStatusStore, type SourceStatus } from "./sourceStatus.ts";
 export { binanceStreams, binanceUrl, bybitTopic, loadOkxCtVals, okxInstIds } from "./liqSources.ts";
 
 const TAPE_MAX = 200;
-/** BloFin taker-flow rows kept for the tape (separate, so flow can never crowd out liquidations). */
-const FLOW_TAPE_MAX = 100;
 /**
  * Hard cap on the trailing-15m forced-liquidation list drawn by the chart overlay, so a flood can't
  * grow memory or per-frame work without bound. Totals come from per-source LiqRollups and stay exact.
@@ -30,9 +28,9 @@ export interface LiquidationSnapshot {
   status: Readonly<Record<SourceId, SourceStatus>>;
   /** Optional per-source explanation, e.g. "Not listed on Gate.io". */
   notes: Readonly<Partial<Record<SourceId, string>>>;
-  /** Live tape of ENABLED sources (forced liquidations + BloFin taker flow), newest first. */
+  /** Live tape of ENABLED sources (forced liquidations), newest first. */
   tape: readonly LiqEvent[];
-  /** Trailing-15-minute FORCED-liquidation totals of enabled sources (taker flow excluded). */
+  /** Trailing-15-minute forced-liquidation totals of enabled sources. */
   window15m: LiqTotals;
   /** Trailing-15-minute forced liquidations of enabled sources, oldest first (chart overlay). */
   windowEvents: readonly LiqEvent[];
@@ -44,8 +42,6 @@ export interface LiquidationSnapshot {
   liqVwap15m: number;
   /** Forced-liquidation totals since the drawer opened (enabled sources). */
   session: LiqTotals;
-  /** Taker-flow rows seen this session (enabled sources). */
-  flowCount: number;
 }
 
 interface Conn {
@@ -59,11 +55,9 @@ const ALL_IDLE = (): Record<SourceId, SourceStatus> =>
   Object.fromEntries(SOURCE_IDS.map((id) => [id, "idle"])) as Record<SourceId, SourceStatus>;
 
 /**
- * Aggregates forced liquidations for one base asset from up to 8 venues, plus BloFin public taker
- * flow. Each source connects or disconnects on its own as it is toggled in Settings (setEnabled).
- * A disabled source's socket is closed and its events are hidden from every output. Forced
- * liquidations and taker flow are stored apart: only liquidations reach the rolling totals, the
- * chart overlay and the bias score. start() and stop() can be called repeatedly.
+ * Aggregates forced liquidations for one base asset from up to 8 venues. Each source connects or
+ * disconnects on its own as it is toggled in Settings (setEnabled). A disabled source's socket is
+ * closed and its events are hidden from every output. start() and stop() can be called repeatedly.
  */
 export class LiquidationFeed {
   private listeners = new Set<() => void>();
@@ -72,10 +66,8 @@ export class LiquidationFeed {
   private conns = new Map<SourceId, Conn>();
   private window: LiqEvent[] = []; // forced liquidations, trailing 15m, oldest first, capped
   private tape: LiqEvent[] = []; // forced liquidations, newest first, capped
-  private flowTape: LiqEvent[] = []; // taker flow, newest first, capped
   private rollups = new Map<SourceId, LiqRollup>();
   private sessions = new Map<SourceId, LiqTotals>();
-  private flowCounts = new Map<SourceId, number>();
   private seen = new Set<string>();
   private status: Record<SourceId, SourceStatus> = ALL_IDLE();
   private notes: Partial<Record<SourceId, string>> = {};
@@ -159,7 +151,7 @@ export class LiquidationFeed {
   bufferSizes() {
     let buckets = 0;
     for (const r of this.rollups.values()) buckets += r.size;
-    return { window: this.window.length, tape: this.tape.length, flowTape: this.flowTape.length, seen: this.seen.size, buckets };
+    return { window: this.window.length, tape: this.tape.length, seen: this.seen.size, buckets };
   }
 
   /* ---------------------------------------------------------------- */
@@ -281,12 +273,6 @@ export class LiquidationFeed {
       if (!src || !this.enabled.has(src.id) || this.seen.has(e.id)) continue;
       this.seen.add(e.id);
       fresh.push(e);
-      if (e.kind === "TAKER_FLOW") {
-        this.flowCounts.set(src.id, (this.flowCounts.get(src.id) ?? 0) + 1);
-        this.flowTape.unshift(e);
-        if (this.flowTape.length > FLOW_TAPE_MAX) this.flowTape.pop();
-        continue; // never enters liquidation totals, overlay bars or the bias score
-      }
       const sess = this.sessions.get(src.id) ?? { longUsd: 0, shortUsd: 0, count: 0 };
       sess.count++;
       if (e.side === "LONG") sess.longUsd += e.usd;
@@ -302,7 +288,7 @@ export class LiquidationFeed {
         r.add(e);
       }
     }
-    if (this.seen.size > SEEN_MAX) this.seen = new Set([...this.tape, ...this.window, ...this.flowTape].map((e) => e.id));
+    if (this.seen.size > SEEN_MAX) this.seen = new Set([...this.tape, ...this.window].map((e) => e.id));
     if (fresh.length === 0) return;
     this.dirty = true;
     for (const fn of this.eventListeners) {
@@ -336,7 +322,6 @@ export class LiquidationFeed {
     let count = 0;
     let pv = 0;
     const session: LiqTotals = { longUsd: 0, shortUsd: 0, count: 0 };
-    let flowCount = 0;
     for (const id of this.enabled) {
       const r = this.rollups.get(id);
       if (r) {
@@ -352,13 +337,9 @@ export class LiquidationFeed {
         session.shortUsd += s.shortUsd;
         session.count += s.count;
       }
-      flowCount += this.flowCounts.get(id) ?? 0;
     }
     const usd = longUsd + shortUsd;
-    const liqTape = this.tape.filter(on);
-    const flow = this.flowTape.filter(on);
-    // Merge the two newest-first lists by time.
-    const tape = flow.length ? [...liqTape, ...flow].sort((a, b) => b.ts - a.ts).slice(0, TAPE_MAX) : liqTape;
+    const tape = this.tape.filter(on);
     return {
       base: this.base,
       enabled: SOURCE_IDS.filter((id) => this.enabled.has(id)),
@@ -371,7 +352,6 @@ export class LiquidationFeed {
       longLiqUsd15m: longUsd,
       liqVwap15m: usd > 0 ? pv / usd : 0,
       session,
-      flowCount,
     };
   }
 
