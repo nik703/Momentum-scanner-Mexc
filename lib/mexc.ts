@@ -10,6 +10,7 @@ import type {
 import { fetchJsonBounded, UpstreamError, UPSTREAM_TIMEOUT_MS } from "./server/upstream.ts";
 import { MAX_QTY, priceNum, saneTs } from "./sanitize.ts";
 import { isContractSymbol } from "./symbol.ts";
+import { MEXC_INTERVALS, sourceLimit, toTimeframe, type BiasTimeframe } from "./timeframes.ts";
 
 const BASE = "https://contract.mexc.com/api/v1/contract";
 const TOP_N = 150;
@@ -249,6 +250,46 @@ export function normalizeDeals(raw: unknown): ContractTrade[] {
   return out.sort((a, b) => a.timestampMs - b.timestampMs);
 }
 
+/** MEXC kline arrays -> oldest-first ContractKline[] (last `cap` rows; malformed rows dropped). */
+function parseMexcKlines(k: RawKlineFull, cap: number): ContractKline[] {
+  if (typeof k !== "object" || k === null) throw new MexcError("MEXC returned an unexpected kline payload", null);
+  const len = Math.min(
+    k.time?.length ?? 0,
+    k.open?.length ?? 0,
+    k.high?.length ?? 0,
+    k.low?.length ?? 0,
+    k.close?.length ?? 0,
+    k.vol?.length ?? 0,
+    k.amount?.length ?? 0,
+  );
+  const klines: ContractKline[] = [];
+  for (let i = Math.max(0, len - cap); i < len; i++) {
+    const row = [k.time[i], k.open[i], k.high[i], k.low[i], k.close[i], k.vol[i], k.amount[i]];
+    if (!row.every((x) => typeof x === "number" && Number.isFinite(x)) || !(k.open[i] > 0) || !(k.close[i] > 0)) continue;
+    klines.push({
+      timestamp: k.time[i] * 1000,
+      open: k.open[i],
+      high: k.high[i],
+      low: k.low[i],
+      close: k.close[i],
+      vol: k.vol[i],
+      amount: k.amount[i],
+    });
+  }
+  return klines;
+}
+
+/**
+ * Candles for one bias timeframe (vol = contracts, amount = USDT). Native MEXC intervals return 60
+ * candles; 3m and 12h fetch 180 × Min1 / Hour4 and fold 3:1. Throws MexcError / UpstreamError.
+ */
+export async function fetchContractKlines(symbol: string, tf: BiasTimeframe, timeoutMs = UPSTREAM_TIMEOUT_MS): Promise<ContractKline[]> {
+  const v = MEXC_INTERVALS[tf];
+  const limit = sourceLimit(v);
+  const raw = await getJsonRetry<RawKlineFull>(`${BASE}/kline/${encodeURIComponent(symbol)}?interval=${v.interval}&limit=${limit}`, timeoutMs);
+  return toTimeframe(parseMexcKlines(raw, limit), tf, v);
+}
+
 export async function fetchContractDetail(symbol: string, timeoutMs = UPSTREAM_TIMEOUT_MS): Promise<ContractDetail> {
   const q = encodeURIComponent(symbol);
   // All legs run in parallel. Trades are optional: a failure or empty list falls back to [].
@@ -285,31 +326,7 @@ export async function fetchContractDetail(symbol: string, timeoutMs = UPSTREAM_T
     timestamp: num(t.timestamp, Date.now()),
   };
 
-  const k = klineR.value;
-  if (typeof k !== "object" || k === null) throw new MexcError("MEXC returned an unexpected kline payload", null);
-  const len = Math.min(
-    k.time?.length ?? 0,
-    k.open?.length ?? 0,
-    k.high?.length ?? 0,
-    k.low?.length ?? 0,
-    k.close?.length ?? 0,
-    k.vol?.length ?? 0,
-    k.amount?.length ?? 0,
-  );
-  const klines: ContractKline[] = [];
-  for (let i = Math.max(0, len - 60); i < len; i++) {
-    const row = [k.time[i], k.open[i], k.high[i], k.low[i], k.close[i], k.vol[i], k.amount[i]];
-    if (!row.every((x) => typeof x === "number" && Number.isFinite(x)) || !(k.open[i] > 0) || !(k.close[i] > 0)) continue;
-    klines.push({
-      timestamp: k.time[i] * 1000,
-      open: k.open[i],
-      high: k.high[i],
-      low: k.low[i],
-      close: k.close[i],
-      vol: k.vol[i],
-      amount: k.amount[i],
-    });
-  }
+  const klines = parseMexcKlines(klineR.value, 60);
 
   const infoRaw = infoR.status === "fulfilled" ? infoR.value : null;
   const info = typeof infoRaw === "object" && infoRaw !== null ? infoRaw : null;

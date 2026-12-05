@@ -2,6 +2,7 @@
 
 import { CVD_MAX, LIQ_MAX, PRICE_MAX, SCORE_MAX, type BiasRegime, type BiasResult } from "@/lib/biasScore";
 import { fmtUsd } from "@/lib/format";
+import { BIAS_TIMEFRAMES, isBiasTimeframe, isShortTimeframe, tfLabel, type BiasTimeframe } from "@/lib/timeframes";
 import { cx } from "./ui/primitives";
 
 const TICKS = [-50, -25, 0, 25, 50] as const;
@@ -71,17 +72,58 @@ export function biasSegments(cvd: number, price: number, liq: number): { pos: Se
 }
 
 /**
- * 15M flow bias gauge: a regime badge, the net score, and a center-zero tug-of-war track. Each
- * factor's segment sits on its own side of 0, and a 2px needle marks the exact net sum.
+ * Compact 24px timeframe dropdown paired with the "FLOW BIAS" label. A native <select>: keyboard,
+ * screen-reader and mobile pickers come for free.
  */
-export function DirectionalBiasBar({ bias, liqReady }: { bias: BiasResult; liqReady: boolean }) {
+function TimeframeSelect({ value, onChange }: { value: BiasTimeframe; onChange: (tf: BiasTimeframe) => void }) {
+  return (
+    <select
+      data-testid="bias-tf"
+      aria-label="Flow bias and formation timeframe"
+      title="Timeframe for the flow bias, the chart and formation detection"
+      value={value}
+      onChange={(e) => {
+        if (isBiasTimeframe(e.target.value)) onChange(e.target.value);
+      }}
+      className="h-6 shrink-0 cursor-pointer rounded-[2px] border border-line bg-panel px-1 font-mono text-[11px] font-semibold tabular-nums text-fg hover:border-line-strong focus-visible:outline-1 focus-visible:outline-ring"
+    >
+      {BIAS_TIMEFRAMES.map((tf) => (
+        <option key={tf} value={tf}>
+          {tfLabel(tf)}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/**
+ * Flow bias gauge: a timeframe dropdown, regime badge, the net score, and a center-zero
+ * tug-of-war track. Each factor's segment sits on its own side of 0, and a 2px needle marks the
+ * exact net sum. 1m–15m score the 15-minute orderflow window; 30m and up score 15 candles of the
+ * selected timeframe.
+ */
+export function DirectionalBiasBar({
+  bias,
+  liqReady,
+  timeframe = "15m",
+  onTimeframeChange,
+}: {
+  bias: BiasResult;
+  liqReady: boolean;
+  timeframe?: BiasTimeframe;
+  onTimeframeChange?: (tf: BiasTimeframe) => void;
+}) {
   const { netScore, cvdScore, priceScore, liqScore, regime, breakdown: b } = bias;
+  const short = isShortTimeframe(bias.timeframe);
+  const win = short ? "15m" : `15×${tfLabel(bias.timeframe)}`;
   const { pos, neg } = biasSegments(cvdScore, priceScore, liqScore);
   const tone = netScore > 0 ? "text-gain" : netScore < 0 ? "text-loss" : "text-fg-2";
   const needle = Math.max(SCORE_MIN, Math.min(SCORE_MAX, netScore));
   const title =
-    `CVD ${signed(cvdScore)} (ratio ${b.cvdRatio.toFixed(2)}, pace ${b.pace.toFixed(2)}, ${b.dealsUsed} trades + ${b.backfilledCandles} backfilled min, 15m ${fmtUsd(b.total15mUsd)})\n` +
-    `VWAP ${signed(priceScore)} (netZ ${b.netZ.toFixed(2)}, vwapZ ${b.vwapZ.toFixed(2)}, CLV ${b.clv.toFixed(2)})\n` +
+    (short
+      ? `CVD ${signed(cvdScore)} (ratio ${b.cvdRatio.toFixed(2)}, pace ${b.pace.toFixed(2)}, ${b.dealsUsed} trades + ${b.backfilledCandles} backfilled min, 15m ${fmtUsd(b.total15mUsd)})\n`
+      : `CVD ${signed(cvdScore)} (intrabar delta ratio ${b.cvdRatio.toFixed(2)}, pace ${b.pace.toFixed(2)}, ${b.backfilledCandles} candles, ${win} ${fmtUsd(b.total15mUsd)})\n`) +
+    `VWAP ${signed(priceScore)} (${win} window; netZ ${b.netZ.toFixed(2)}, vwapZ ${b.vwapZ.toFixed(2)}, CLV ${b.clv.toFixed(2)})\n` +
     `LIQ ${signed(liqScore)} (floor ${fmtUsd(b.scaleFloor)}${b.liqDamped ? ", damped ×0.2 (reclaim/rejection)" : ""})`;
 
   return (
@@ -97,11 +139,17 @@ export function DirectionalBiasBar({ bias, liqReady }: { bias: BiasResult; liqRe
       data-backfill={b.backfilledCandles}
       data-contract-size={b.contractSize}
       data-liq-damped={b.liqDamped ? "1" : "0"}
+      data-timeframe={bias.timeframe}
     >
       {/* Header: label + regime badge | net score */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="whitespace-nowrap text-[10px] font-medium uppercase tracking-wider text-fg-3">15M Flow Bias</span>
+          <span className="whitespace-nowrap text-[10px] font-medium uppercase tracking-wider text-fg-3">Flow Bias</span>
+          {onTimeframeChange ? (
+            <TimeframeSelect value={timeframe} onChange={onTimeframeChange} />
+          ) : (
+            <span className="num text-[11px] font-semibold text-fg">{tfLabel(timeframe)}</span>
+          )}
           <span
             data-testid="bias-regime"
             className={cx("num truncate rounded-[2px] border px-1.5 text-[10px] font-semibold uppercase leading-[16px] tracking-wider", REGIME_TONE[regime])}
@@ -117,7 +165,7 @@ export function DirectionalBiasBar({ bias, liqReady }: { bias: BiasResult; liqRe
       {/* Track: -50 (0%) .. 0 (50%) .. +50 (100%), 14px tall, 1px hairline border */}
       <div
         role="meter"
-        aria-label="15 minute flow bias"
+        aria-label={`${tfLabel(bias.timeframe)} flow bias`}
         aria-valuemin={SCORE_MIN}
         aria-valuemax={SCORE_MAX}
         aria-valuenow={netScore}

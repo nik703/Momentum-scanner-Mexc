@@ -29,10 +29,31 @@ import { bucketLiquidations, liqBarLayout, TF_BUCKET_MS, type LiqBucket } from "
 import type { LiveView } from "@/lib/contractFeed";
 import type { LiqEvent } from "@/lib/liquidations";
 import { fmtPrice, fmtUsd } from "@/lib/format";
+import { railAt, type Formation } from "@/lib/formations";
+import { BIAS_TIMEFRAMES, TF_MS, tfLabel } from "@/lib/timeframes";
 import type { Candle } from "@/lib/types";
 import { cx } from "./ui/primitives";
 
-export type ChartTimeframe = "1M" | "10S" | "1S";
+/** "TF" = the drawer's selected bias timeframe (3m … 1w), fed as a candle series with `tfIntervalMs`. */
+export type ChartTimeframe = "1M" | "10S" | "1S" | "TF";
+
+/** Empty future slots kept right of the newest candle while a breakout projection is drawn. */
+export const FORMATION_FUTURE_BARS = 8;
+
+/** Candle plot width once the projection's future slots are reserved (unchanged when not reserving). */
+export function candlePlotWidth(plotW: number, visibleBars: number, reserve: boolean): number {
+  return reserve ? (plotW * visibleBars) / (visibleBars + FORMATION_FUTURE_BARS) : plotW;
+}
+
+/** "4H" for a 4h "TF" series; the timeframe itself otherwise. */
+const chartTfLabel = (tf: ChartTimeframe, intervalMs: number): string => {
+  if (tf !== "TF") return tf;
+  const hit = BIAS_TIMEFRAMES.find((x) => TF_MS[x] === intervalMs);
+  return hit ? tfLabel(hit) : "TF";
+};
+
+/** Bucket width per chart timeframe (ms). */
+const bucketMsFor = (tf: ChartTimeframe, tfIntervalMs: number): number => (tf === "TF" ? tfIntervalMs : TF_BUCKET_MS[tf]);
 
 /** What the chart needs from a live feed (lib/contractFeed.ts ContractFeed implements it). */
 export interface LiveCandleSource {
@@ -95,10 +116,22 @@ function readPalette(el: Element): Palette {
   };
 }
 
-function fmtTime(t: number, tf: ChartTimeframe): string {
+function fmtTime(t: number, tf: ChartTimeframe, intervalMs = 60_000): string {
   const d = new Date(t);
   const p = (n: number) => String(n).padStart(2, "0");
-  return tf === "1M" ? `${p(d.getHours())}:${p(d.getMinutes())}` : `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  if (tf === "TF" && intervalMs >= 86_400_000) return `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  if (tf === "TF" && intervalMs >= 14_400_000) return `${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return tf === "1M" || tf === "TF" ? `${p(d.getHours())}:${p(d.getMinutes())}` : `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+/** Index of the candle opening at `t` (searched from the newest end), or -1. */
+function indexOfTime(candles: readonly Candle[], t: number): number {
+  for (let i = candles.length - 1; i >= 0; i--) {
+    const ct = candles[i].t;
+    if (ct === t) return i;
+    if (ct < t) return -1;
+  }
+  return -1;
 }
 
 /** Up to 5 evenly spaced price gridlines on round values. */
@@ -178,6 +211,10 @@ interface PaintInput {
   watermarkText: string;
   formatPrice: (p: number) => string;
   axisW: number;
+  /** Candle interval for time labels on "TF". */
+  intervalMs: number;
+  /** Formation overlay (null = none / disabled). */
+  formation: Formation | null;
 }
 
 /**
@@ -195,7 +232,8 @@ function paintChart(
   if (!ctx) return;
   const { w, h, dpr } = size;
   if (w <= 0 || h <= 0) return;
-  const { candles, display, smoothActive, liqByBucket, timeframe, emptyLabel, visibleBars, rightOffset, watermarkText, formatPrice, axisW } = inp;
+  const { candles, display, smoothActive, liqByBucket, timeframe, emptyLabel, visibleBars, rightOffset, watermarkText, formatPrice, axisW, intervalMs } =
+    inp;
   const n = candles.length;
 
     const pal = readPalette(canvas);
@@ -243,8 +281,15 @@ function paintChart(
     ctx.lineTo(axisX, crisp(priceH + GAP / 2, dpr));
     ctx.stroke();
 
-    const vp = computeViewport(n, visibleBars, rightOffset, plotW);
-    canvas.dataset.plotRight = String(plotW);
+    // Formation overlay: anchored by candle time, so a refreshed or extended series can't misplace it.
+    const formation = inp.formation;
+    const fBase = formation && n > 0 ? indexOfTime(candles, formation.times[0]) : -1;
+    const fOn = !!formation && fBase >= 0;
+    // While following live, keep empty future slots so the breakout projection has room.
+    const reserve = fOn && rightOffset === 0;
+    const vp = computeViewport(n, visibleBars, rightOffset, candlePlotWidth(plotW, visibleBars, reserve));
+    canvas.dataset.formationReserve = reserve ? String(FORMATION_FUTURE_BARS) : "0";
+    canvas.dataset.plotRight = String(vp.plotRight);
     canvas.dataset.slotWidth = vp.slotW.toFixed(3);
     canvas.dataset.bodyWidth = String(vp.bodyW);
     canvas.dataset.minBody = String(smoothActive ? MIN_BODY_SMOOTH : MIN_BODY_RAW);
@@ -271,6 +316,20 @@ function paintChart(
       hi = Math.max(hi, c.h, d.h);
       const vv = useTurnover ? c.a : c.v;
       if (vv > vmax) vmax = vv;
+    }
+    // The rails' breakout points and the projected target stay on screen.
+    if (fOn && formation && fBase + formation.lastIndex >= vp.start) {
+      for (const p of [
+        formation.trigger,
+        formation.target,
+        railAt(formation.upper, formation.breakoutIndex),
+        railAt(formation.lower, formation.breakoutIndex),
+      ]) {
+        if (Number.isFinite(p) && p > 0) {
+          lo = Math.min(lo, p);
+          hi = Math.max(hi, p);
+        }
+      }
     }
     if (!(hi > lo)) {
       const pad = Math.max(Math.abs(hi) * 0.001, 1e-9);
@@ -394,6 +453,10 @@ function paintChart(
     }
     canvas.dataset.lastBarX = rightOffset === 0 ? candleX(vp, n - 1).toFixed(2) : "-1";
 
+    // 5b) Formation overlay, right after the candles: tinted channel, rails, pivot anchors and the
+    //     dashed breakout projection with its estimate label. Clipped to the price pane.
+    paintFormation(ctx, inp, { fOn, fBase, vp, y, plotW, priceH, dpr, pal, font });
+
     // 6) Last price line + tag (always the live price, even when panned)
     const last = candles[n - 1];
     const lastCol = last.c >= last.o ? pal.gain : pal.loss;
@@ -417,12 +480,12 @@ function paintChart(
     // Time labels, spaced by pixels
     ctx.fillStyle = pal.fg3;
     ctx.textAlign = "center";
-    const labelPx = timeframe === "1M" ? 56 : 74;
+    const labelPx = timeframe === "1M" || (timeframe === "TF" && intervalMs < 14_400_000) ? 56 : 74;
     const every = Math.max(1, Math.ceil(labelPx / vp.slotW));
     for (let i = vp.end - 1; i >= vp.start; i -= every) {
       const xx = candleX(vp, i);
       if (xx < 22 || xx > plotW - 22) continue;
-      ctx.fillText(fmtTime(candles[i].t, timeframe), xx, plotH + TIME_H / 2 + 1);
+      ctx.fillText(fmtTime(candles[i].t, timeframe, intervalMs), xx, plotH + TIME_H / 2 + 1);
     }
 
     // Volume label: two short lines so it always fits inside the 58px axis
@@ -459,6 +522,134 @@ function paintChart(
     }
 }
 
+const FORMATION_TINT = { BULLISH: "rgba(16, 185, 129, 0.05)", BEARISH: "rgba(239, 68, 68, 0.05)" } as const;
+
+function paintFormation(
+  ctx: CanvasRenderingContext2D,
+  inp: PaintInput,
+  g: {
+    fOn: boolean;
+    fBase: number;
+    vp: ReturnType<typeof computeViewport>;
+    y: (p: number) => number;
+    plotW: number;
+    priceH: number;
+    dpr: number;
+    pal: Palette;
+    font: (px: number, weight?: number) => string;
+  },
+): void {
+  const canvas = ctx.canvas;
+  const f = inp.formation;
+  if (!g.fOn || !f) {
+    canvas.dataset.formation = "";
+    canvas.dataset.formationPivots = "0";
+    canvas.dataset.formationProjection = "0";
+    return;
+  }
+  const { vp, y, plotW, priceH, dpr, pal } = g;
+  const X = (i: number) => candleX(vp, g.fBase + i);
+  const bull = f.direction === "BULLISH";
+  const s = f.startIndex;
+  const e = f.lastIndex;
+  const b = f.breakoutIndex;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, plotW, priceH);
+  ctx.clip();
+
+  // Tinted polygon between the rails (formation span only).
+  ctx.fillStyle = FORMATION_TINT[f.direction];
+  ctx.beginPath();
+  ctx.moveTo(X(s), y(railAt(f.upper, s)));
+  ctx.lineTo(X(e), y(railAt(f.upper, e)));
+  ctx.lineTo(X(e), y(railAt(f.lower, e)));
+  ctx.lineTo(X(s), y(railAt(f.lower, s)));
+  ctx.closePath();
+  ctx.fill();
+
+  // Rails: upper in the loss color, lower in the gain color, 1.5px, through to the breakout point.
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([]);
+  for (const [rail, col] of [
+    [f.upper, pal.loss],
+    [f.lower, pal.gain],
+  ] as const) {
+    ctx.strokeStyle = col;
+    ctx.beginPath();
+    ctx.moveTo(X(s), y(railAt(rail, s)));
+    ctx.lineTo(X(b), y(railAt(rail, b)));
+    ctx.stroke();
+  }
+
+  // 3px anchor dots on the pivots.
+  let dots = 0;
+  for (const [pts, col] of [
+    [f.pivotHighs, pal.loss],
+    [f.pivotLows, pal.gain],
+  ] as const) {
+    ctx.fillStyle = col;
+    for (const p of pts) {
+      ctx.beginPath();
+      ctx.arc(X(p.i), y(p.price), 1.5, 0, Math.PI * 2);
+      ctx.fill();
+      dots++;
+    }
+  }
+
+  // Dashed projection: trigger on the breakout rail -> estimated target, with an arrowhead.
+  const col = bull ? pal.gain : pal.loss;
+  const x0 = X(b);
+  const y0 = y(f.trigger);
+  const x1 = Math.min(plotW - 6, X(b + 1.5));
+  const y1 = y(f.target);
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([4, 3]);
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  const ang = Math.atan2(y1 - y0, x1 - x0);
+  const ah = 6;
+  ctx.fillStyle = col;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x1 - ah * Math.cos(ang - 0.45), y1 - ah * Math.sin(ang - 0.45));
+  ctx.lineTo(x1 - ah * Math.cos(ang + 0.45), y1 - ah * Math.sin(ang + 0.45));
+  ctx.closePath();
+  ctx.fill();
+  // Trigger marker.
+  ctx.beginPath();
+  ctx.arc(x0, y0, 2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Label, e.g. "FALLING WEDGE · EST +3.2%", kept inside the plot.
+  const pct = f.targetPct;
+  const label = `${f.pattern} · EST ${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`;
+  ctx.font = g.font(10, 600);
+  const tw = ctx.measureText(label).width;
+  const lx = Math.max(4, Math.min(plotW - tw - 4, x1 - tw));
+  const ly = Math.max(8, Math.min(priceH - 8, y1 + (bull ? -10 : 10)));
+  ctx.fillStyle = pal.panel;
+  ctx.fillRect(snap(lx - 2, dpr), snap(ly - 7, dpr), tw + 4, 14);
+  ctx.fillStyle = col;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, lx, ly);
+  ctx.font = g.font(10);
+  ctx.restore();
+
+  canvas.dataset.formation = f.pattern;
+  canvas.dataset.formationDirection = f.direction;
+  canvas.dataset.formationPivots = String(dots);
+  canvas.dataset.formationProjection = "1";
+  canvas.dataset.formationLabel = label;
+  canvas.dataset.formationTriggerY = y0.toFixed(1);
+  canvas.dataset.formationTargetY = y1.toFixed(1);
+}
+
 export function MicroChart({
   candles,
   timeframe,
@@ -473,9 +664,15 @@ export function MicroChart({
   liqOverlay = false,
   liquidations,
   live,
+  tfIntervalMs = 60_000,
+  formation = null,
 }: {
   candles: readonly Candle[];
   timeframe: ChartTimeframe;
+  /** Candle interval of the "TF" series (ms). */
+  tfIntervalMs?: number;
+  /** Detected formation on the displayed series (drawn when non-null). */
+  formation?: Formation | null;
   height?: number;
   emptyLabel: string;
   /** Left side of the toolbar strip, e.g. "1-minute · last 60m". */
@@ -514,17 +711,18 @@ export function MicroChart({
     "1M": { bars: DEFAULT_BARS, anchorT: null },
     "10S": { bars: DEFAULT_BARS, anchorT: null },
     "1S": { bars: DEFAULT_BARS, anchorT: null },
+    TF: { bars: DEFAULT_BARS, anchorT: null },
   });
   // Smoothing targets the fast trade-built charts. 1M candles are exchange OHLC and stay raw.
   const smoothActive = smooth && timeframe !== "1M";
   // Liquidations summed per candle bucket, using the same floor as this timeframe's candles.
   const liqByBucket = useMemo(
-    () => (liqOverlay && liquidations?.length ? bucketLiquidations(liquidations, TF_BUCKET_MS[timeframe]) : null),
-    [liqOverlay, liquidations, timeframe],
+    () => (liqOverlay && liquidations?.length ? bucketLiquidations(liquidations, bucketMsFor(timeframe, tfIntervalMs)) : null),
+    [liqOverlay, liquidations, timeframe, tfIntervalMs],
   );
 
   // ---- derived viewport (render scope: plain values, no refs) ----
-  const capacity = capacityFor(timeframe);
+  const capacity = timeframe === "TF" ? 60 : capacityFor(timeframe);
   const view = views[timeframe];
   const visibleBars = clampBars(view.bars, capacity);
   const times = candles.map((c) => c.t);
@@ -544,6 +742,9 @@ export function MicroChart({
   const candles1mRef = useRef<readonly Candle[]>(timeframe === "1M" ? candles : EMPTY);
   const candles10sRef = useRef<readonly Candle[]>(timeframe === "10S" ? candles : EMPTY);
   const candles1sRef = useRef<readonly Candle[]>(timeframe === "1S" ? candles : EMPTY);
+  // The bias-timeframe series is owned by the drawer's cache and patched in place on every tick.
+  const candlesTfRef = useRef<readonly Candle[]>(timeframe === "TF" ? candles : EMPTY);
+  const formationRef = useRef<Formation | null>(formation);
   const livePriceRef = useRef<number | null>(livePrice ?? null);
   const liqBucketsRef = useRef<ReadonlyMap<number, LiqBucket> | null>(liqByBucket);
   const liveRef = useRef<LiveCandleSource | null>(live ?? null);
@@ -558,6 +759,7 @@ export function MicroChart({
     emptyLabel,
     formatPrice,
     bgPrice,
+    tfIntervalMs,
   });
 
   const drawCanvas = useCallback(() => {
@@ -574,7 +776,14 @@ export function MicroChart({
       livePriceRef.current = v.price;
     }
     const P = paramsRef.current;
-    const candles = P.timeframe === "1M" ? candles1mRef.current : P.timeframe === "10S" ? candles10sRef.current : candles1sRef.current;
+    const candles =
+      P.timeframe === "1M"
+        ? candles1mRef.current
+        : P.timeframe === "10S"
+          ? candles10sRef.current
+          : P.timeframe === "TF"
+            ? candlesTfRef.current
+            : candles1sRef.current;
     const n = candles.length;
     const rightOffset = resolveOffset(
       candles.map((c) => c.t),
@@ -598,6 +807,8 @@ export function MicroChart({
           watermarkText: P.bgPrice && wp !== null && wp > 0 ? P.formatPrice(wp) : "",
           formatPrice: P.formatPrice,
           axisW: axisWRef.current,
+          intervalMs: P.tfIntervalMs,
+          formation: formationRef.current,
         },
         hoverRef.current,
         (w) => {
@@ -624,7 +835,9 @@ export function MicroChart({
 
   // Every React render refreshes the frame inputs (before paint) and queues a frame.
   useLayoutEffect(() => {
-    paramsRef.current = { timeframe, visibleBars, anchorT: view.anchorT, smoothActive, emptyLabel, formatPrice, bgPrice };
+    paramsRef.current = { timeframe, visibleBars, anchorT: view.anchorT, smoothActive, emptyLabel, formatPrice, bgPrice, tfIntervalMs };
+    formationRef.current = formation;
+    if (timeframe === "TF") candlesTfRef.current = candles;
     liqBucketsRef.current = liqByBucket;
     liveRef.current = live ?? null;
     axisWRef.current = axisW;
@@ -682,7 +895,10 @@ export function MicroChart({
   );
 
   // ---- interactions ----
-  const plotWidth = () => Math.max(10, Math.max(10, sizeRef.current.w - axisW) - RIGHT_MARGIN_PX);
+  // Same geometry as the frame: future slots are reserved while a formation projection follows live.
+  const reserving = !!formation && rightOffset === 0 && n > 0 && candles.some((c) => c.t === formation.times[0]);
+  const plotWidth = () =>
+    candlePlotWidth(Math.max(10, Math.max(10, sizeRef.current.w - axisW) - RIGHT_MARGIN_PX), visibleBars, reserving);
 
   const zoomBy = useCallback(
     (factor: number) => setView((v) => ({ ...v, bars: zoomBars(clampBars(v.bars, capacity), factor, capacity) })),
@@ -840,7 +1056,7 @@ export function MicroChart({
       <div className="num flex h-8 flex-wrap content-center items-center gap-x-2.5 overflow-hidden whitespace-nowrap text-[10.5px] leading-[14px] text-fg-3 sm:h-5 sm:flex-nowrap">
         {shown ? (
           <>
-            <span className="text-fg-2">{fmtTime(shown.t, timeframe)}</span>
+            <span className="text-fg-2">{fmtTime(shown.t, timeframe, tfIntervalMs)}</span>
             <span>
               O <span className="text-fg">{formatPrice(shown.o)}</span>
             </span>
@@ -891,8 +1107,9 @@ export function MicroChart({
           data-bg-price={bgPrice ? "on" : "off"}
           data-liq-overlay={liqOverlay ? "on" : "off"}
           data-smooth={smoothActive ? "on" : "off"}
+          data-tf-interval={timeframe === "TF" ? tfIntervalMs : bucketMsFor(timeframe, tfIntervalMs)}
           role="img"
-          aria-label={`${timeframe} candlestick chart, ${n} candles, ${visibleBars} visible${rightOffset ? `, ${rightOffset} bars back` : ", following live"}`}
+          aria-label={`${chartTfLabel(timeframe, tfIntervalMs)} candlestick chart, ${n} candles, ${visibleBars} visible${rightOffset ? `, ${rightOffset} bars back` : ", following live"}`}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={endPointer}

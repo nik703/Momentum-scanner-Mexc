@@ -128,12 +128,13 @@ Click any leaderboard row, or look up **any** active MEXC USDT-M contract from t
 
 | Piece | File | Notes |
 | --- | --- | --- |
-| Contract API | `app/api/contract/[symbol]/route.ts` | Accepts only the canonical form (`SOL_USDT`). Fetches 60×Min1 klines, the ticker, contract detail (for contract size) and recent trades in parallel. If MEXC REST fails, falls back to Bybit, Binance, OKX and Gate.io (see [When MEXC REST is blocked](#when-mexc-rest-is-blocked-http-403)). Returns 400 for malformed input and 404 for unknown contracts. Cached with `s-maxage=5, stale-while-revalidate=10`. |
+| Contract API | `app/api/contract/[symbol]/route.ts` | Accepts only the canonical form (`SOL_USDT`). Fetches 60×Min1 klines, the ticker, contract detail (for contract size) and recent trades in parallel. If MEXC REST fails, falls back to Bybit, Binance, OKX and Gate.io (see [When MEXC REST is blocked](#when-mexc-rest-is-blocked-http-403)). Returns 400 for malformed input and 404 for unknown contracts. Cached with `s-maxage=5, stale-while-revalidate=10`. `?tf=` (see [Bias timeframes](#bias-timeframes-and-chart-formations)) returns only that timeframe's 60 candles. |
 | Lookup list | `app/api/symbols/route.ts` | Every active `*_USDT` perpetual, cached for 60s. |
 | Live contract feed | `lib/contractFeed.ts` | `sub.kline` (Min1), `sub.deal` (`compress:false`) and `sub.ticker`. Sends `unsub.*` on symbol change or close. |
 | Chart | `components/MicroChart.tsx`, `lib/chartViewport.ts` | Plain `<canvas>` painted on the next animation frame after every live tick (see [Tick-to-canvas](#tick-to-canvas-latency)), backing store scaled by DPR, crosshair with OHLCV readout. **1M** = 60 live Min1 candles. **10S** = 10-second candles (up to 90, 15 minutes). **1S** = 1-second candles (up to 180, 3 minutes). Both come from the last 100 REST trades plus live `sub.deal` trades (`compress:false, reduce:false`), deduplicated by trade id. The **Smooth** toggle (`mexc_chart_smooth`, default on) applies to 10S and 1S. It anchors each candle to the previous close so there are no gaps, applies Heikin-Ashi smoothing, and draws bodies at least 3px tall. The live price line, axis tags and OHLCV readout always show the exact market fills, and the readout shows a `SMOOTH` tag while it is on. Zoom shows 10 bars up to the buffer size (60 on 1M, 90 on 10S, 180 on 1S), default 36, using the wheel, pinch, `−`/`+`/`100%` buttons or the `+`/`-` keys. Drag, horizontal scroll or the arrow keys pan into history, and `Live ⇥` or `End` returns to live. In follow mode the newest bar stays in the rightmost slot, 8px from the price scale. While panned, the view stays on the same bars as new ones arrive. The price range and volume scale come from the visible bars only. The **BG Price** watermark (`mexc_chart_bg_price`, default on) is drawn on the canvas after the gridlines and before the volume, candles, price line and crosshair. |
 | Liquidations | `hooks/useCrossExchangeLiquidations.ts`, `lib/liqSources.ts`, `lib/liquidations.ts`, `lib/liquidationFeed.ts` | 8 public forced-liquidation feeds (see below). Rolling 15-minute window plus a session tape. |
-| Bias | `lib/biasScore.ts`, `components/DirectionalBiasBar.tsx` | A 4-factor orderflow model scored from −50 to +50, with a regime label and a tug-of-war gauge (see below). |
+| Bias | `lib/biasScore.ts`, `components/DirectionalBiasBar.tsx` | A 4-factor orderflow model scored from −50 to +50, with a timeframe dropdown, a regime label and a tug-of-war gauge (see below). |
+| Formations | `lib/formations.ts`, `lib/timeframes.ts`, `lib/tfCandles.ts`, `hooks/useTfCandles.ts` | Wedge / triangle / channel detection on the bias timeframe, with a bias-weighted breakout estimate drawn on the chart (see below). |
 
 Where this deliberately differs from the original spec, following exchange documentation and live data:
 
@@ -146,9 +147,9 @@ Where this deliberately differs from the original spec, following exchange docum
 - **Binance silence warning.** Binance blocks some regions, including the US (HTTP 451). There the socket still opens but sends nothing, so after 120s of silence the Binance row in Settings gets an explanatory tooltip.
 - **No sockets for unknown contracts.** A 404 contract never opens liquidation sockets, and its MEXC socket is closed as soon as the 404 arrives.
 
-## 15M flow bias
+## Flow bias
 
-`calculateBiasScore` is pure and deterministic. It combines three factors, each fed from data the drawer already streams (no extra requests):
+`calculateBiasScore` is pure and deterministic. On **1m, 3m, 5m and 15m** it scores the trailing 15 minutes with three factors, each fed from data the drawer already streams (no extra requests):
 
 | Factor | Range | Inputs |
 | --- | --- | --- |
@@ -164,6 +165,41 @@ The net score is the sum of the rounded factors. The regime is the first rule th
 
 - When the 15m turnover is zero, VWAP is treated as equal to the current price. The `max(Σamount, 1)` floor would otherwise make VWAP 0 and score an untraded market +15 bullish.
 - A perfectly flat 15m range gives CLV = 0. The raw formula gives −1.
+
+On **30m, 1h, 4h, 12h, 1d and 1w** the same three factors score the trailing **15 candles of that timeframe** instead:
+
+| Factor | Range | Long-timeframe inputs |
+| --- | --- | --- |
+| **CVD** | ±20 | Intrabar delta `Σ((c − o) / max(h − l, 1e-12) × turnover) / Σ turnover`, times volume pace (window turnover vs the average of up to 45 earlier candles, clamped 0.65–1.5). |
+| **VWAP** | ±15 | The same tanh blend, with ATR from up to 60 candles of the timeframe (×√15) and a 15-bar rolling VWAP. |
+| **LIQ** | ±15 | Liquidations from the session tape inside the 15-candle window, with the same floor and damping. |
+
+## Bias timeframes and chart formations
+
+**Dropdown.** A 24px `<select>` next to **FLOW BIAS** picks `1m 3m 5m 15m 30m 1h 4h 12h 1d 1w` (`mexc_bias_timeframe`, default `15m`). It drives the flow bias, the first chart segment (`{TF} | 10S | 1S`) and formation detection.
+
+**Candles per timeframe** (`GET /api/contract/{symbol}?tf=`). `tf` must be one of the ten values; any other query is still a `400`. No `tf` (or `tf=1m`) returns the drawer's normal detail payload. Otherwise the route returns `{symbol, tf, source, volumeUnit, klines}` with 60 candles, memoized per (symbol, tf) for 2s (≤ 15m) or 10s (≥ 30m) and CDN-cached for 5s / 30s.
+
+| tf | MEXC | Bybit | Binance | OKX | Gate.io |
+| --- | --- | --- | --- | --- | --- |
+| 1m 5m 15m 30m | `Min1` `Min5` `Min15` `Min30` | `1` `5` `15` `30` | `1m` `5m` `15m` `30m` | `1m` `5m` `15m` `30m` | `1m` `5m` `15m` `30m` |
+| 3m | `Min1` × 180, folded 3:1 | `3` | `3m` | `3m` | `1m` × 180, folded |
+| 1h 4h | `Min60` `Hour4` | `60` `240` | `1h` `4h` | `1H` `4H` | `1h` `4h` |
+| 12h | `Hour4` × 180, folded 3:1 | `720` | `12h` | `12Hutc` | `4h` × 180, folded |
+| 1d 1w | `Day1` `Week1` | `D` `W` | `1d` `1w` | `1Dutc` `1Wutc` | `1d` `7d` |
+
+Folded candles are aligned to UTC multiples of the interval, and a partial oldest bucket is dropped. The fallback order and price guard are the same as for the drawer's history.
+
+**Client cache** (`lib/tfCandles.ts`). Keyed by (symbol, tf) and fresh for 30s (≤ 15m) or 120s (≥ 30m), so switching back and forth is instant and makes no duplicate requests; concurrent loads share one request. While a timeframe is selected it refreshes on its TTL, keeping any newer live-patched candle. Every WebSocket tick updates the newest candle's close, high and low in place (or opens the next candle), so the chart repaints it on the next frame. The bias for **1m–15m** reads the Min1 buffer the drawer already has (no extra request); the chart for 3m and up uses the fetched series.
+
+**Formation detector** (`detectChartFormation(candles, bias, atr)`, pure, typically well under 0.1ms):
+
+1. **Pivots.** The trailing 50 candles; the live candle is left out while less than 25% of its interval has elapsed. A swing high is `high[i] ≥ max(high[i−2..i+2])` (lows likewise); the last 3–5 of each are kept.
+2. **Rails.** Least-squares lines through the pivot highs and lows, shifted so the upper rail bounds every pivot high and the lower rail every pivot low. Slopes are normalized per bar by ATR (`nu`, `nl`). The rails must not cross and at least 75% of candle bodies must sit between them.
+3. **Classification** (first match): Falling Wedge (`nu < −0.035`, `nl < −0.015`, `nu < 1.15·nl`), Rising Wedge (mirror), Symmetrical Triangle (`nu < −0.03`, `nl > 0.03`, apex 2–24 bars ahead), Ascending Triangle (`|nu| ≤ 0.03`, `nl > 0.03`), Descending Triangle (`|nl| ≤ 0.03`, `nu < −0.03`), then Ascending / Descending Channel or Horizontal Range (`|nu − nl| ≤ 0.025`, at least 2 pivot touches per rail).
+4. **Breakout estimate.** Direction is BULLISH at net bias ≥ +5 and BEARISH at ≤ −5. Otherwise it is the pattern's classical bias (falling wedge and ascending triangle up; rising wedge and descending triangle down; anything else by the sign of VWAP + CVD). The trigger is on the breakout-side rail at `min(last + 6, apex)`. Target = trigger ± clamp(0.75 × starting channel height, 1.2 ATR, 4.5 ATR); invalidation is the opposite rail now. Confidence is **HIGH** when the classical and flow-bias directions agree and |net| ≥ 14, **MODERATE** when |net| ≥ 8, **LOW** otherwise.
+
+**On the chart** (drawer cog → **Chart Formations**, `mexc_chart_formations`, default on). Drawn right after the candles: a 5% tint between the rails (green bullish, red bearish), the upper rail in the loss color and the lower in the gain color (1.5px), 3px dots on the pivots, and a dashed projection from the trigger to the target with an arrowhead and a label such as `FALLING WEDGE · EST +3.2%`. While following live, 8 empty slots are kept right of the newest candle for the projection, and the price range includes trigger and target. A 28px strip under the gauge reads e.g. `SYMMETRICAL TRIANGLE · HIGH  EST BULL +2.85%  TRG … TGT …`, or `NO ACTIVE FORMATION ON 4H`.
 
 ## When MEXC REST is blocked (HTTP 403)
 
@@ -251,9 +287,10 @@ All toggles live in a top-right cog: a 28px button that opens a 256px panel. Cli
 | Leaderboard rows: typed 20–50 + `20` / `35` / `50` (`mexc_leaderboard_limit`, default 25) | Chart liquidation overlay (`mexc_chart_liq_overlay`, default on) |
 | Liquidation Sources (shared with the drawer) | Candle smoothing (`mexc_chart_smooth`, default on) |
 | | Background price (`mexc_chart_bg_price`, default on) |
+| | Chart Formations (`mexc_chart_formations`, default on) |
 | | Liquidation Sources (shared with the main page) |
 
-The header keeps only the live filters (timeframe, 24h volume, search). The chart toolbar keeps only zoom and `1M | 10S | 1S`, which fits on one line at 375px.
+The header keeps only the live filters (timeframe, 24h volume, search). The chart toolbar keeps only zoom and `{bias TF} | 10S | 1S`, which fits on one line at 375px.
 
 ### Alert volume
 
@@ -312,7 +349,7 @@ A legend pill appears in the chart corner, and the OHLCV readout adds `L-Liq` / 
   - `/api/contract/[symbol]` accepts only `^[A-Z0-9]{1,20}_USDT$`, exactly as given. It never lowercases, never accepts aliases, and never percent-decodes a second time.
   - Anything else gets a `400` before any outbound request.
   - Valid-looking symbols that MEXC doesn't list get a `404` from a cached allowlist of active contracts, so random symbols cost no upstream calls.
-- **No query strings.** Every route rejects them with a `400`, so `?cb=N` cache-busting can't bypass the CDN cache.
+- **No query strings.** Every route rejects them with a `400`, so `?cb=N` cache-busting can't bypass the CDN cache. The one exception is a single `tf` on `/api/contract/[symbol]` whose value is one of the ten bias timeframes; repeats, other keys or other values are a `400`.
 - **Coalescing.**
   - `/api/scanner` concurrent misses share one in-flight build, and that build is memoized for 10s.
   - Contract detail is memoized for 2s per symbol, and the symbol list for 60s.

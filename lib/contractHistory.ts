@@ -11,6 +11,16 @@
  */
 import { finiteNum, priceNum, saneTs } from "./sanitize.ts";
 import { stripMultiplier } from "./symbol.ts";
+import {
+  BINANCE_INTERVALS,
+  BYBIT_INTERVALS,
+  GATE_INTERVALS,
+  OKX_INTERVALS,
+  sourceLimit,
+  toTimeframe,
+  type BiasTimeframe,
+  type VenueInterval,
+} from "./timeframes.ts";
 import type { ContractKline, ContractTicker, ContractTrade, HistorySource } from "./types.ts";
 
 export type VenueId = "BYBIT" | "BINANCE" | "OKX" | "GATE";
@@ -423,4 +433,128 @@ export async function fetchVenueHistory(
     attempts.push({ source: venue, outcome, detail });
   }
   return { history: null, attempts };
+}
+
+/* ------------------------------------------------------------------ */
+/* Klines for one bias timeframe (drawer TF dropdown)                  */
+/* ------------------------------------------------------------------ */
+
+export interface VenueKlines {
+  source: VenueId;
+  venueSymbol: string;
+  /** Oldest first, ≤ 60, already folded to the timeframe. vol = base coin, amount = USDT. */
+  candles: ContractKline[];
+}
+
+type KlineFetch = (base: string, m: number, f: FetchJson, gateMult: (c: string) => Promise<number | null>) => Promise<
+  { kind: "ok"; venueSymbol: string; raw: ContractKline[] } | { kind: "unlisted" } | { kind: "error"; message: string }
+>;
+
+const asKlines = (rows: unknown[], pick: (r: unknown) => ContractKline | null) =>
+  rows.map(pick).filter((x): x is ContractKline => !!x);
+
+function klineFetchers(tf: BiasTimeframe): Record<VenueId, KlineFetch> {
+  return {
+    BYBIT: async (base, m, f) => {
+      const v = BYBIT_INTERVALS[tf];
+      const sym = `${base}USDT`;
+      const k = await f(`https://api.bybit.com/v5/market/kline?category=linear&symbol=${sym}&interval=${v.interval}&limit=${sourceLimit(v)}`);
+      if (k.status !== 200 || !isObj(k.body)) return { kind: "error", message: `Bybit HTTP ${k.status}` };
+      if (k.body.retCode !== 0) return k.body.retCode === 10001 ? { kind: "unlisted" } : { kind: "error", message: `Bybit retCode ${String(k.body.retCode)}` };
+      const list = isObj(k.body.result) && Array.isArray(k.body.result.list) ? k.body.result.list : [];
+      return { kind: "ok", venueSymbol: sym, raw: asKlines(list, (r) => (Array.isArray(r) ? kline(r[0], r[1], r[2], r[3], r[4], r[5], r[6], m) : null)) };
+    },
+    BINANCE: async (base, m, f) => {
+      const v = BINANCE_INTERVALS[tf];
+      const sym = `${base}USDT`;
+      const k = await f(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${v.interval}&limit=${sourceLimit(v)}`);
+      if (k.status === 400 && isObj(k.body) && k.body.code === -1121) return { kind: "unlisted" };
+      if (k.status !== 200 || !Array.isArray(k.body)) return { kind: "error", message: `Binance HTTP ${k.status}` };
+      return { kind: "ok", venueSymbol: sym, raw: asKlines(k.body, (r) => (Array.isArray(r) ? kline(r[0], r[1], r[2], r[3], r[4], r[5], r[7], m) : null)) };
+    },
+    OKX: async (base, m, f) => {
+      const v = OKX_INTERVALS[tf];
+      const inst = `${base}-USDT-SWAP`;
+      const k = await f(`https://www.okx.com/api/v5/market/candles?instId=${inst}&bar=${v.interval}&limit=${sourceLimit(v)}`);
+      if (!isObj(k.body)) return { kind: "error", message: `OKX HTTP ${k.status}` };
+      if (k.body.code === "51001") return { kind: "unlisted" };
+      if (k.status !== 200 || k.body.code !== "0" || !Array.isArray(k.body.data)) return { kind: "error", message: `OKX code ${String(k.body.code)}` };
+      return { kind: "ok", venueSymbol: inst, raw: asKlines(k.body.data, (r) => (Array.isArray(r) ? kline(r[0], r[1], r[2], r[3], r[4], r[6], r[7], m) : null)) };
+    },
+    GATE: async (base, m, f, gateMult) => {
+      const v = GATE_INTERVALS[tf];
+      const c = `${base}_USDT`;
+      const q = await gateMult(c);
+      if (q === null) return { kind: "unlisted" };
+      const k = await f(`${GATE}/candlesticks?contract=${c}&interval=${v.interval}&limit=${sourceLimit(v)}`);
+      if (k.status === 400) return { kind: "unlisted" };
+      if (k.status !== 200 || !Array.isArray(k.body)) return { kind: "error", message: `Gate HTTP ${k.status}` };
+      return {
+        kind: "ok",
+        venueSymbol: c,
+        raw: asKlines(k.body, (r) => {
+          if (!isObj(r)) return null;
+          const vv = num(r.v);
+          return kline(r.t, r.o, r.h, r.l, r.c, vv === null ? 0 : Math.abs(vv) * q, r.sum, m);
+        }),
+      };
+    },
+  };
+}
+
+const VENUE_INTERVALS: Record<VenueId, Record<BiasTimeframe, VenueInterval>> = {
+  BYBIT: BYBIT_INTERVALS,
+  BINANCE: BINANCE_INTERVALS,
+  OKX: OKX_INTERVALS,
+  GATE: GATE_INTERVALS,
+};
+
+/**
+ * Candles for one bias timeframe from Bybit -> Binance -> OKX -> Gate.io (same candidates,
+ * multipliers, price guard and unlisted detection as fetchVenueHistory). Never throws.
+ */
+export async function fetchVenueKlines(
+  mexcSymbol: string,
+  tf: BiasTimeframe,
+  opts: VenueOptions,
+): Promise<{ klines: VenueKlines | null; attempts: Attempt[] }> {
+  const attempts: Attempt[] = [];
+  const cands = venueCandidates(mexcSymbol);
+  const gateMult = opts.gateMultiplier ?? gateMultiplierVia(opts.fetchJson);
+  const fetchers = klineFetchers(tf);
+  for (const venue of opts.venues ?? VENUE_ORDER) {
+    if (opts.skip?.has(venue)) {
+      attempts.push({ source: venue, outcome: "skipped" });
+      continue;
+    }
+    let outcome: Attempt["outcome"] = "unlisted";
+    let detail: string | undefined;
+    for (const { base, m } of cands) {
+      let r: Awaited<ReturnType<KlineFetch>>;
+      try {
+        r = await fetchers[venue](base, m, opts.fetchJson, gateMult);
+      } catch (e) {
+        r = { kind: "error", message: e instanceof Error ? e.message : "request failed" };
+      }
+      if (r.kind === "ok") {
+        const candles = toTimeframe(r.raw, tf, VENUE_INTERVALS[venue][tf]);
+        if (!candles.length) continue;
+        const hint = opts.priceHint;
+        const last = candles[candles.length - 1].close;
+        if (hint && hint > 0 && last > 0 && Math.abs(last / hint - 1) > 0.25) {
+          detail = `${r.venueSymbol} price ${last} ≠ MEXC ${hint}`;
+          continue;
+        }
+        attempts.push({ source: venue, outcome: "ok", detail: r.venueSymbol });
+        return { klines: { source: venue, venueSymbol: r.venueSymbol, candles }, attempts };
+      }
+      if (r.kind === "error") {
+        outcome = "error";
+        detail = r.message;
+        break;
+      }
+    }
+    attempts.push({ source: venue, outcome, detail });
+  }
+  return { klines: null, attempts };
 }

@@ -4,6 +4,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   THEMES,
   useBgPriceSetting,
+  useBiasTimeframe,
+  useChartFormationsSetting,
   useLiqOverlaySetting,
   useAudioVolume,
   useFeedSources,
@@ -12,8 +14,11 @@ import {
 } from "@/hooks/useAppSettings";
 import { useContractFeed } from "@/hooks/useContractFeed";
 import { useCrossExchangeLiquidations } from "@/hooks/useCrossExchangeLiquidations";
+import { useTfCandles } from "@/hooks/useTfCandles";
 import { playLongLiqPing, playShortLiqPing, unlockAudio } from "@/lib/audio";
-import { calculateBiasScore, type BiasDeal, type BiasResult } from "@/lib/biasScore";
+import { calculateBiasScore, type BiasDeal, type BiasLiq, type BiasResult } from "@/lib/biasScore";
+import { averageTrueRange, detectChartFormation, type Formation } from "@/lib/formations";
+import { isShortTimeframe, TF_MS, tfLabel, type BiasTimeframe } from "@/lib/timeframes";
 import type { ContractFeed, ContractSeed, ContractSnapshot } from "@/lib/contractFeed";
 import type { Trade } from "@/lib/candles";
 import type { Candle } from "@/lib/types";
@@ -22,7 +27,7 @@ import type { ContractTicker, HistorySource } from "@/lib/types";
 import { DirectionalBiasBar } from "./DirectionalBiasBar";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { LiquidationsPanel } from "./LiquidationsPanel";
-import { MicroChart, type ChartTimeframe } from "./MicroChart";
+import { MicroChart } from "./MicroChart";
 import {
   DataSourcesSection,
   openSettings,
@@ -35,11 +40,28 @@ import {
 } from "./SettingsPopover";
 import { Badge, SegmentedControl, cx } from "./ui/primitives";
 
-const CHART_TFS = [
-  { value: "1M", label: "1M", hint: "1-minute candles (MEXC Min1 kline stream)" },
-  { value: "10S", label: "10S", hint: "10-second candles from recent + live trades (last 15m)" },
-  { value: "1S", label: "1S", hint: "1-second candles from recent + live trades (last 3m)" },
-] as const;
+/** Chart timeframe segments: the selected bias timeframe, then the trade-built 10S / 1S. */
+type ChartSeg = "BIAS" | "10S" | "1S";
+const chartTfOptions = (tf: BiasTimeframe) =>
+  [
+    {
+      value: "BIAS",
+      label: tfLabel(tf),
+      hint: tf === "1m" ? "1-minute candles (MEXC Min1 kline stream)" : `${tfLabel(tf)} candles (bias timeframe), live-updated from the stream`,
+    },
+    { value: "10S", label: "10S", hint: "10-second candles from recent + live trades (last 15m)" },
+    { value: "1S", label: "1S", hint: "1-second candles from recent + live trades (last 3m)" },
+  ] as const satisfies ReadonlyArray<{ value: ChartSeg; label: string; hint: string }>;
+
+const EMPTY_CANDLES: readonly Candle[] = [];
+
+/** "60m", "15h", "15d", "15w": span of 60 / 15 candles, for chart titles. */
+function spanLabel(tf: BiasTimeframe, candles: number): string {
+  const min = (TF_MS[tf] / 60_000) * candles;
+  if (min < 60 * 48) return min < 120 ? `${min}m` : `${Math.round(min / 60)}h`;
+  if (min < 60 * 24 * 7 * 8) return `${Math.round(min / 1440)}d`;
+  return `${Math.round(min / 10_080)}w`;
+}
 
 type PriceDir = -1 | 0 | 1;
 const DIR_CLASS: Record<PriceDir, string> = { 1: "text-gain", [-1]: "text-loss", 0: "text-fg" };
@@ -278,6 +300,7 @@ function DrawerSettings() {
   const [liqOverlay, setLiqOverlay] = useLiqOverlaySetting();
   const [smooth, setSmooth] = useSmoothSetting();
   const [bgPrice, setBgPrice] = useBgPriceSetting();
+  const [formations, setFormations] = useChartFormationsSetting();
   const audition = async (side: "LONG" | "SHORT") => {
     await unlockAudio(); // a click is a user gesture: also unlocks live pings
     // While muted, preview at the remembered level so the tone can still be heard.
@@ -315,6 +338,9 @@ function DrawerSettings() {
       </SettingsRow>
       <SettingsRow label="BG price" hint="Large live price watermark behind the candles">
         <SettingsSwitch label="Background price watermark" testId="set-bg-price" checked={bgPrice} onChange={setBgPrice} />
+      </SettingsRow>
+      <SettingsRow label="Chart Formations" hint="Detected wedge / triangle / channel rails and the bias-weighted breakout estimate">
+        <SettingsSwitch label="Chart formations" testId="set-formations" checked={formations} onChange={setFormations} />
       </SettingsRow>
       <SettingsDivider />
       <DataSourcesSection testIdPrefix="drawer-src" />
@@ -433,6 +459,8 @@ function InspectorBody({
   const [liqOverlay] = useLiqOverlaySetting();
   const [smooth] = useSmoothSetting();
   const [bgPrice] = useBgPriceSetting();
+  const [formationsOn] = useChartFormationsSetting();
+  const [biasTf, setBiasTf] = useBiasTimeframe();
   const { enabled: sources } = useFeedSources();
   const liqs = useCrossExchangeLiquidations(symbol, feed.detail?.baseCoin, {
     enabled: feed.status === "ready",
@@ -440,26 +468,38 @@ function InspectorBody({
     volume,
     drawerOpenedAtRef,
   });
-  const [tf, setTf] = useState<ChartTimeframe>("1M");
+  const [seg, setSeg] = useState<ChartSeg>("BIAS");
+  const tfData = useTfCandles(symbol, biasTf, live, {
+    contractSize: feed.detail?.contractSize ?? null,
+    priceHint: feed.ticker?.lastPrice ?? null,
+  });
+  const tfCandles = biasTf === "1m" ? feed.min1 : (tfData.series?.candles ?? EMPTY_CANDLES);
+  // Rolling 15m window + session tape (the bucketing dedupes by id). Stable between flushes.
+  const liqEvents = useMemo(() => [...liqs.windowEvents, ...liqs.tape], [liqs.windowEvents, liqs.tape]);
 
-  // 15M flow bias: orderflow math runs on its own 250ms cadence, never inside a frame or a render.
-  const bias = useThrottledBias({
+  // Flow bias + formation: math runs on its own 250ms cadence, never inside a frame or a render.
+  // 1m–15m score the Min1 buffer (no extra request); 30m+ score the cached timeframe series.
+  const { bias, formation } = useThrottledBias({
+    timeframe: biasTf,
     min1: feed.min1,
+    tfCandles,
+    tfSeries: tfData.series,
     deals: feed.deals,
     latestPrice: feed.ticker?.lastPrice ?? feed.min1[feed.min1.length - 1]?.c ?? 0,
     amount24: feed.ticker?.amount24 ?? 0,
     shortLiqUsd15m: liqs.shortLiqUsd15m,
     longLiqUsd15m: liqs.longLiqUsd15m,
     liqVwap15m: liqs.liqVwap15m,
+    liqEvents,
   });
+  const tfLoading = biasTf !== "1m" && tfData.status !== "ready";
+  const chartTf = seg === "BIAS" ? (biasTf === "1m" ? "1M" : "TF") : seg;
 
   // Same decimals as the price strip, so the watermark matches the headline price exactly.
   const chartFmt = useMemo(
     () => makePriceFormatter(feed.ticker?.lastPrice ?? 0, feed.detail?.priceScale ?? null),
     [feed.ticker?.lastPrice, feed.detail?.priceScale],
   );
-  // Rolling 15m window + session tape (the bucketing dedupes by id). Stable between flushes.
-  const liqEvents = useMemo(() => [...liqs.windowEvents, ...liqs.tape], [liqs.windowEvents, liqs.tape]);
   // The LIQ bias component is "live" once any liquidation source is connected.
   const liqReady = liqs.enabled.some((id) => liqs.status[id] === "open");
 
@@ -470,17 +510,36 @@ function InspectorBody({
 
       {/* Bias */}
       <div className="border-b border-line px-2 pb-3 pt-2.5 sm:px-3">
-        <DirectionalBiasBar bias={bias} liqReady={liqReady} />
+        <DirectionalBiasBar bias={bias} liqReady={liqReady} timeframe={biasTf} onTimeframeChange={setBiasTf} />
       </div>
+      {formationsOn && (
+        <FormationStrip
+          formation={formation}
+          tf={biasTf}
+          loading={tfLoading && tfData.status === "loading"}
+          unavailable={tfData.status === "error"}
+          format={chartFmt}
+        />
+      )}
 
       {/* Chart: the toolbar (title, zoom, BG price, 1M/1S) is rendered by MicroChart */}
       <div className="border-b border-line px-2 py-2 sm:px-3">
         <MicroChart
-          candles={tf === "1M" ? feed.min1 : tf === "10S" ? feed.sec10 : feed.sec1}
-          timeframe={tf}
-          title={tf === "1M" ? "1-minute · 60m" : tf === "10S" ? "10-second · 15m" : "1-second · 3m"}
+          candles={chartTf === "1M" ? feed.min1 : chartTf === "TF" ? tfCandles : chartTf === "10S" ? feed.sec10 : feed.sec1}
+          timeframe={chartTf}
+          tfIntervalMs={TF_MS[biasTf]}
+          formation={formationsOn && seg === "BIAS" ? formation : null}
+          title={
+            chartTf === "1M"
+              ? "1-minute · 60m"
+              : chartTf === "TF"
+                ? `${tfLabel(biasTf)} · ${spanLabel(biasTf, Math.max(1, tfCandles.length))}${tfData.series && tfData.series.source !== "MEXC" ? ` · ${tfData.series.source}` : ""}`
+                : chartTf === "10S"
+                  ? "10-second · 15m"
+                  : "1-second · 3m"
+          }
           timeframeControl={
-            <SegmentedControl label="Chart timeframe" value={tf} onChange={setTf} options={CHART_TFS} mono compact />
+            <SegmentedControl label="Chart timeframe" value={seg} onChange={setSeg} options={chartTfOptions(biasTf)} mono compact />
           }
           livePrice={feed.ticker?.lastPrice ?? null}
           formatPrice={chartFmt}
@@ -490,7 +549,15 @@ function InspectorBody({
           liquidations={liqEvents}
           live={live}
           emptyLabel={
-            feed.status === "loading" ? `Loading ${symbol}…` : tf === "1M" ? "No candles" : "Waiting for trades…"
+            feed.status === "loading"
+              ? `Loading ${symbol}…`
+              : chartTf === "TF"
+                ? tfData.status === "error"
+                  ? `No ${tfLabel(biasTf)} history`
+                  : `Loading ${tfLabel(biasTf)} candles…`
+                : chartTf === "1M"
+                  ? "No candles"
+                  : "Waiting for trades…"
           }
         />
       </div>
@@ -504,7 +571,13 @@ function InspectorBody({
 }
 
 interface BiasInputs {
+  timeframe: BiasTimeframe;
   min1: readonly Candle[];
+  /** Series for the bias timeframe (the Min1 buffer for 1m). Patched in place by live ticks. */
+  tfCandles: readonly Candle[];
+  /** Cache entry identity: changes when the series is (re)loaded. */
+  tfSeries: unknown;
+  liqEvents: readonly BiasLiq[];
   deals: readonly Trade[];
   latestPrice: number;
   amount24: number;
@@ -526,6 +599,9 @@ function biasFrom(i: BiasInputs): BiasResult {
     if (d.t >= from) deals.push({ price: d.p, vol: d.v, side: d.T === 2 ? 2 : 1, openFlag: d.O, timestampMs: d.t });
   }
   return calculateBiasScore({
+    timeframe: i.timeframe,
+    tfCandles: i.tfCandles,
+    liqEvents: isShortTimeframe(i.timeframe) ? undefined : i.liqEvents,
     candles: i.min1,
     deals,
     latestPrice: i.latestPrice,
@@ -536,7 +612,23 @@ function biasFrom(i: BiasInputs): BiasResult {
   });
 }
 
+interface BiasOutput {
+  bias: BiasResult;
+  formation: Formation | null;
+}
+
+function evaluate(i: BiasInputs): BiasOutput {
+  const bias = biasFrom(i);
+  const c = i.tfCandles;
+  const formation = c.length >= 10 ? detectChartFormation(c, bias, averageTrueRange(c, 14), { intervalMs: TF_MS[i.timeframe], currentPrice: i.latestPrice }) : null;
+  return { bias, formation };
+}
+
 const sameInputs = (a: BiasInputs, b: BiasInputs) =>
+  a.timeframe === b.timeframe &&
+  a.tfCandles === b.tfCandles &&
+  a.tfSeries === b.tfSeries &&
+  a.liqEvents === b.liqEvents &&
   a.min1 === b.min1 &&
   a.deals === b.deals &&
   a.latestPrice === b.latestPrice &&
@@ -549,8 +641,8 @@ const sameInputs = (a: BiasInputs, b: BiasInputs) =>
  * calculateBiasScore on a fixed 250ms interval (and once on mount), decoupled from rendering: the
  * latest inputs are parked in a ref and the score is only recomputed when one of them changed.
  */
-function useThrottledBias(inputs: BiasInputs): BiasResult {
-  const [bias, setBias] = useState(() => biasFrom(inputs));
+function useThrottledBias(inputs: BiasInputs): BiasOutput {
+  const [out, setOut] = useState(() => evaluate(inputs));
   const latestRef = useRef(inputs);
   const usedRef = useRef(inputs);
   useLayoutEffect(() => {
@@ -561,9 +653,75 @@ function useThrottledBias(inputs: BiasInputs): BiasResult {
       const cur = latestRef.current;
       if (sameInputs(cur, usedRef.current)) return;
       usedRef.current = cur;
-      setBias(biasFrom(cur));
+      setOut(evaluate(cur));
     }, BIAS_MS);
     return () => clearInterval(id);
   }, []);
-  return bias;
+  // A timeframe switch is applied on the next frame, not the next 250ms tick.
+  useEffect(() => {
+    const id = requestAnimationFrame(() => {
+      const cur = latestRef.current;
+      usedRef.current = cur;
+      setOut(evaluate(cur));
+    });
+    return () => cancelAnimationFrame(id);
+  }, [inputs.timeframe, inputs.tfSeries]);
+  return out;
+}
+
+/**
+ * 28px hairline row under the bias gauge: pattern + confidence, the bias-weighted estimate, and
+ * trigger / target prices. Muted "no active formation" line otherwise.
+ */
+function FormationStrip({
+  formation: f,
+  tf,
+  loading,
+  unavailable,
+  format,
+}: {
+  formation: Formation | null;
+  tf: BiasTimeframe;
+  loading: boolean;
+  unavailable: boolean;
+  format: (p: number) => string;
+}) {
+  const bull = f?.direction === "BULLISH";
+  return (
+    <div
+      data-testid="formation-strip"
+      data-pattern={f?.pattern ?? ""}
+      data-direction={f?.direction ?? ""}
+      data-confidence={f?.confidence ?? ""}
+      data-target-pct={f ? f.targetPct.toFixed(2) : ""}
+      className="num flex h-[28px] items-center gap-x-3 overflow-hidden whitespace-nowrap border-b border-line px-2 font-mono text-[11px] tabular-nums sm:px-3"
+      title={
+        f
+          ? `${f.pattern} on ${tfLabel(tf)} (${f.classical.toLowerCase()} pattern; flow bias sets the side when |net| ≥ 5). Trigger ${format(f.trigger)}, target ${format(f.target)}, invalid ${format(f.invalid)}.`
+          : undefined
+      }
+    >
+      {f ? (
+        <>
+          <span className="min-w-0 truncate font-semibold text-fg" data-testid="formation-name">
+            {f.pattern} · {f.confidence}
+          </span>
+          <span className={cx("shrink-0 font-semibold", bull ? "text-gain" : "text-loss")} data-testid="formation-est">
+            EST {bull ? "BULL" : "BEAR"} {f.targetPct >= 0 ? "+" : ""}
+            {f.targetPct.toFixed(2)}%
+          </span>
+          <span className="ml-auto hidden shrink-0 text-fg-3 min-[380px]:inline">
+            TRG <span className="text-fg">{format(f.trigger)}</span>
+          </span>
+          <span className="shrink-0 text-fg-3">
+            TGT <span className="text-fg">{format(f.target)}</span>
+          </span>
+        </>
+      ) : (
+        <span className="text-fg-3" data-testid="formation-none">
+          {loading ? `LOADING ${tfLabel(tf)} CANDLES…` : unavailable ? `NO ${tfLabel(tf)} HISTORY` : `NO ACTIVE FORMATION ON ${tfLabel(tf)}`}
+        </span>
+      )}
+    </div>
+  );
 }

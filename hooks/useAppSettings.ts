@@ -3,6 +3,7 @@
 import { useCallback, useMemo } from "react";
 import { isSourceId, SOURCE_IDS, type SourceId } from "@/lib/liqSources";
 import { safeJsonParse } from "@/lib/sanitize";
+import { BIAS_TIMEFRAMES, DEFAULT_BIAS_TF, type BiasTimeframe } from "@/lib/timeframes";
 import { usePersistentRaw, usePersistentState } from "./usePersistentState";
 
 /**
@@ -133,6 +134,15 @@ export const useLiqOverlaySetting = () => useBoolSetting("mexc_chart_liq_overlay
 export const useSmoothSetting = () => useBoolSetting("mexc_chart_smooth", true);
 /** Large background price watermark behind the candles. Default ON. */
 export const useBgPriceSetting = () => useBoolSetting("mexc_chart_bg_price", true);
+/** Detected chart formation (rails, pivots, breakout projection) drawn on the canvas. Default ON. */
+export const CHART_FORMATIONS_KEY = "mexc_chart_formations";
+export const useChartFormationsSetting = () => useBoolSetting(CHART_FORMATIONS_KEY, true);
+
+/** Flow-bias / formation timeframe (drawer dropdown). Default 15m; junk storage falls back to it. */
+export const BIAS_TF_KEY = "mexc_bias_timeframe";
+export function useBiasTimeframe(): [BiasTimeframe, (v: BiasTimeframe) => void] {
+  return usePersistentState<BiasTimeframe>(BIAS_TF_KEY, DEFAULT_BIAS_TF, BIAS_TIMEFRAMES);
+}
 
 /* ------------------------------------------------------------------ */
 /* Cross-exchange data sources                                         */

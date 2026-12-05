@@ -1,4 +1,5 @@
-import { fetchVenueHistory, type Attempt, type FetchJson, type VenueId } from "./contractHistory.ts";
+import { fetchVenueHistory, fetchVenueKlines, type Attempt, type FetchJson, type VenueId, type VenueKlines } from "./contractHistory.ts";
+import type { BiasTimeframe } from "./timeframes.ts";
 import { loadGateMultiplier } from "./liqSources.ts";
 import { baseAsset } from "./symbol.ts";
 import type { ContractDetail } from "./types.ts";
@@ -73,4 +74,25 @@ export async function fetchContractInBrowser(
 /** Test hook: forget session blocks. */
 export function resetClientFallbackBlocks(): void {
   blockedThisSession.clear();
+}
+
+/** Browser-side candles for one bias timeframe (same venue waterfall and session blocks). */
+export async function fetchKlinesInBrowser(
+  symbol: string,
+  tf: BiasTimeframe,
+  priceHint: number | null = null,
+  serverUnlisted: readonly VenueId[] = [],
+): Promise<{ klines: VenueKlines | null; attempts: Attempt[] }> {
+  const r = await fetchVenueKlines(symbol, tf, {
+    fetchJson: browserFetchJson,
+    priceHint,
+    skip: new Set([...blockedThisSession, ...serverUnlisted]),
+    gateMultiplier: (contract) => loadGateMultiplier(contract.replace(/_USDT$/, "")),
+  });
+  for (const a of r.attempts) {
+    if (a.outcome === "error" && a.source !== "LIVE" && a.source !== "MEXC" && /unreachable|fetch|network|timed out|Failed/i.test(a.detail ?? "")) {
+      blockedThisSession.add(a.source);
+    }
+  }
+  return r;
 }

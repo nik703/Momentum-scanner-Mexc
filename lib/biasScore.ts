@@ -1,3 +1,4 @@
+import { isShortTimeframe, TF_MS, type BiasTimeframe } from "./timeframes.ts";
 import type { Candle } from "./types.ts";
 
 /**
@@ -8,6 +9,12 @@ import type { Candle } from "./types.ts";
  *   liqScore   (-15..+15)  cross-exchange liquidation imbalance, floored by 24h liquidity and
  *                          damped when price reclaims or rejects the liquidation VWAP
  *   netScore   (-50..+50)  sum of the three, plus a priority-ordered regime label
+ *
+ * Timeframes (`timeframe`, default "15m"): 1m / 3m / 5m / 15m all use the 15-minute model above on
+ * the Min1 buffer. 30m and longer score the trailing 15 candles of that timeframe instead:
+ *   cvdScore   intrabar close-location delta ((c - o) / range × turnover) times volume pace
+ *   priceScore ATR-normalized move, 15-bar rolling VWAP position and CLV (same tanh blend)
+ *   liqScore   liquidation pressure over the same 15-bar window (same floor and damping)
  *
  * Pure: the same input always gives the same output (pass `now` for full determinism).
  */
@@ -55,6 +62,20 @@ export interface BiasInput {
   liqVwap15m: number;
   /** Evaluation time (ms). Defaults to the end of the newest candle, or the newest deal if later. */
   now?: number;
+  /** Bias timeframe. Default "15m". */
+  timeframe?: BiasTimeframe;
+  /** 30m+: candles of that timeframe, oldest first (≥ 15 for a full window). Ignored for short timeframes. */
+  tfCandles?: readonly Candle[];
+  /** 30m+: liquidations (any age); the ones inside the trailing 15-candle window are summed. */
+  liqEvents?: readonly BiasLiq[];
+}
+
+/** A cross-exchange liquidation for the long-timeframe window. */
+export interface BiasLiq {
+  side: "LONG" | "SHORT";
+  usd: number;
+  price: number;
+  ts: number;
 }
 
 export interface BiasBreakdown {
@@ -74,9 +95,12 @@ export interface BiasBreakdown {
   scaleFloor: number;
   rawLiq: number;
   liqDamped: boolean;
+  /** Scoring window (15m for short timeframes, 15 candles otherwise). */
+  windowMs: number;
 }
 
 export interface BiasResult {
+  timeframe: BiasTimeframe;
   netScore: number;
   cvdScore: number;
   priceScore: number;
@@ -238,6 +262,8 @@ export function classifyRegime(netScore: number, cvdScore: number, priceScore: n
 }
 
 export function calculateBiasScore(input: BiasInput): BiasResult {
+  const timeframe = input.timeframe ?? "15m";
+  if (!isShortTimeframe(timeframe)) return longTimeframeBias(input, timeframe);
   const candles = input.candles.filter(validCandle).slice(-60);
   const deals = input.deals.filter(
     (d) => Number.isFinite(d.price) && d.price > 0 && Number.isFinite(d.vol) && d.vol > 0 && Number.isFinite(d.timestampMs),
@@ -258,12 +284,14 @@ export function calculateBiasScore(input: BiasInput): BiasResult {
   const netScore = r1(clamp(Number((cvdScore + priceScore + liqScore).toFixed(1)), -SCORE_MAX, SCORE_MAX));
 
   return {
+    timeframe,
     netScore,
     cvdScore,
     priceScore,
     liqScore,
     regime: classifyRegime(netScore, cvdScore, priceScore, liqScore),
     breakdown: {
+      windowMs: WINDOW_MS,
       contractSize: cvd.contractSize,
       dealsUsed: cvd.dealsUsed,
       backfilledCandles: cvd.backfilledCandles,
@@ -272,6 +300,96 @@ export function calculateBiasScore(input: BiasInput): BiasResult {
       baseline15mUsd: fin(cvd.baseline15mUsd),
       cvdRatio: fin(cvd.cvdRatio),
       pace: fin(cvd.pace, 1),
+      atr15m: fin(price.atr15m),
+      vwap15m: fin(price.vwap15m),
+      netZ: fin(price.netZ),
+      vwapZ: fin(price.vwapZ),
+      clv: fin(price.clv),
+      scaleFloor: liq.scaleFloor,
+      rawLiq: liq.rawLiq,
+      liqDamped: liq.liqDamped,
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* 30m … 1w: trailing 15 candles of the selected timeframe             */
+/* ------------------------------------------------------------------ */
+
+const BARS = 15;
+
+function longTimeframeBias(input: BiasInput, timeframe: BiasTimeframe): BiasResult {
+  const tfMs = TF_MS[timeframe];
+  const candles = (input.tfCandles ?? []).filter(validCandle).slice(-60);
+  const last = candles[candles.length - 1];
+  const now = fin(input.now ?? (last ? last.t + tfMs - 1 : 0), 0);
+  const latestPrice = fin(input.latestPrice) > 0 ? input.latestPrice : (last?.c ?? 0);
+  const win = candles.slice(-BARS);
+  const windowStart = win.length ? win[0].t : now - BARS * tfMs;
+
+  // 1) Intrabar delta × volume pace (±20).
+  let weightedNetUsd = 0;
+  let totalUsd = 0;
+  for (const c of win) {
+    const a = Math.max(0, fin(c.a));
+    weightedNetUsd += ((c.c - c.o) / Math.max(c.h - c.l, 1e-12)) * a;
+    totalUsd += a;
+  }
+  const prior = candles.slice(0, -BARS).slice(-3 * BARS);
+  let pace = 1;
+  let baselineUsd = 0;
+  if (prior.length > 0 && win.length > 0) {
+    // Per-candle averages, so a partial live candle in a short window doesn't fake a slowdown.
+    const priorAvg = prior.reduce((s, c) => s + Math.max(0, fin(c.a)), 0) / prior.length;
+    baselineUsd = priorAvg * win.length;
+    pace = clamp(totalUsd / Math.max(baselineUsd, 1), 0.65, 1.5);
+  }
+  const cvdRatio = clamp(weightedNetUsd / Math.max(totalUsd, 1), -1, 1);
+  const cvdRaw = clamp(CVD_MAX * cvdRatio * pace, -CVD_MAX, CVD_MAX);
+
+  // 2) ATR + 15-bar rolling VWAP (±15). candles here are already of the timeframe.
+  const price = priceComponent(candles, latestPrice);
+
+  // 3) Rolling liquidation pressure over the same window (±15).
+  let shorts = 0;
+  let longs = 0;
+  let pv = 0;
+  for (const e of input.liqEvents ?? []) {
+    if (!(e.usd > 0) || !Number.isFinite(e.usd) || !(e.ts >= windowStart) || !(e.ts <= now)) continue;
+    if (e.side === "SHORT") shorts += e.usd;
+    else longs += e.usd;
+    if (e.price > 0) pv += e.price * e.usd;
+  }
+  const liqUsd = shorts + longs;
+  const liq = liqComponent({
+    ...input,
+    latestPrice,
+    shortLiqUsd15m: shorts,
+    longLiqUsd15m: longs,
+    liqVwap15m: liqUsd > 0 ? pv / liqUsd : 0,
+  });
+
+  const cvdScore = r1(cvdRaw);
+  const priceScore = r1(price.score);
+  const liqScore = r1(liq.score);
+  const netScore = r1(clamp(Number((cvdScore + priceScore + liqScore).toFixed(1)), -SCORE_MAX, SCORE_MAX));
+  return {
+    timeframe,
+    netScore,
+    cvdScore,
+    priceScore,
+    liqScore,
+    regime: classifyRegime(netScore, cvdScore, priceScore, liqScore),
+    breakdown: {
+      windowMs: BARS * tfMs,
+      contractSize: deriveContractSize(candles),
+      dealsUsed: 0,
+      backfilledCandles: win.length,
+      weightedNetUsd: fin(weightedNetUsd),
+      total15mUsd: fin(totalUsd),
+      baseline15mUsd: fin(baselineUsd),
+      cvdRatio: fin(cvdRatio),
+      pace: fin(pace, 1),
       atr15m: fin(price.atr15m),
       vwap15m: fin(price.vwap15m),
       netZ: fin(price.netZ),

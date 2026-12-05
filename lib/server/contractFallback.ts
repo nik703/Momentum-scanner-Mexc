@@ -1,5 +1,6 @@
-import { fetchVenueHistory, type Attempt, type FetchJson, type VenueId } from "../contractHistory.ts";
-import { fetchContractDetail, MexcError } from "../mexc.ts";
+import { fetchVenueHistory, fetchVenueKlines, type Attempt, type FetchJson, type VenueId } from "../contractHistory.ts";
+import { fetchContractDetail, fetchContractKlines, MexcError } from "../mexc.ts";
+import type { BiasTimeframe } from "../timeframes.ts";
 import { baseAsset } from "../symbol.ts";
 import type { ContractDetail, ContractKline, ContractTicker, ContractTrade, HistorySource } from "../types.ts";
 import { fetchJsonStatus, UpstreamError } from "./upstream.ts";
@@ -81,4 +82,45 @@ export async function fetchContractWithFallback(symbol: string, opts: FallbackOp
 /** One-line, non-sensitive summary of a cascade for logs and error bodies: "MEXC:error(MEXC HTTP 403) BYBIT:error(...)". */
 export function summarizeAttempts(attempts: readonly Attempt[]): string {
   return attempts.map((a) => `${a.source}:${a.outcome}${a.detail ? `(${a.detail.slice(0, 60)})` : ""}`).join(" ");
+}
+
+export interface KlinesWithFallback {
+  symbol: string;
+  tf: BiasTimeframe;
+  source: HistorySource;
+  volumeUnit: "contracts" | "base";
+  klines: ContractKline[];
+  attempts: Attempt[];
+}
+
+/**
+ * Candles for one bias timeframe: MEXC first, then Bybit -> Binance -> OKX -> Gate.io with the
+ * venue's own interval (3m / 12h folded where a venue lacks them). Same failure semantics as
+ * fetchContractWithFallback: source "LIVE" with no klines when nobody has them.
+ */
+export async function fetchKlinesWithFallback(
+  symbol: string,
+  tf: BiasTimeframe,
+  opts: FallbackOptions & { mexcKlines?: (symbol: string, tf: BiasTimeframe) => Promise<ContractKline[]> } = {},
+): Promise<KlinesWithFallback> {
+  const attempts: Attempt[] = [];
+  const deadline = AbortSignal.timeout(CASCADE_BUDGET_MS);
+  try {
+    const klines = await (opts.mexcKlines ?? ((s, t) => fetchContractKlines(s, t, MEXC_TIMEOUT_MS)))(symbol, tf);
+    if (klines.length > 0) {
+      attempts.push({ source: "MEXC", outcome: "ok" });
+      return { symbol, tf, source: "MEXC", volumeUnit: "contracts", klines, attempts };
+    }
+    attempts.push({ source: "MEXC", outcome: "error", detail: "no candles" });
+  } catch (e) {
+    if (e instanceof MexcError && e.notFound) throw e;
+    const msg = e instanceof MexcError || e instanceof UpstreamError ? e.message : "MEXC request failed";
+    attempts.push({ source: "MEXC", outcome: "error", detail: msg });
+  }
+  const fetchJson: FetchJson =
+    opts.fetchJson ?? ((url) => fetchJsonStatus(url, { timeoutMs: VENUE_TIMEOUT_MS, signal: deadline, label: new URL(url).host }));
+  const { klines, attempts: venueAttempts } = await fetchVenueKlines(symbol, tf, { fetchJson, venues: opts.venues, priceHint: opts.priceHint });
+  attempts.push(...venueAttempts);
+  if (!klines) return { symbol, tf, source: "LIVE", volumeUnit: "base", klines: [], attempts };
+  return { symbol, tf, source: klines.source, volumeUnit: "base", klines: klines.candles, attempts };
 }

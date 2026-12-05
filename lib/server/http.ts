@@ -71,8 +71,8 @@ export function jsonError(status: number, error: string, detail?: string, header
   return Response.json(detail ? { error, detail } : { error }, { status, headers });
 }
 
-export function rejectQuery() {
-  return jsonError(400, "Unexpected query parameters", "This endpoint takes no query string");
+export function rejectQuery(detail = "This endpoint takes no query string") {
+  return jsonError(400, "Unexpected query parameters", detail);
 }
 
 export function tooMany(retryAfterSec: number) {

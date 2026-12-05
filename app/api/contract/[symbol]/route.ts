@@ -1,8 +1,15 @@
 import { MexcError } from "@/lib/mexc";
-import { fetchContractWithFallback, summarizeAttempts, type ContractWithFallback } from "@/lib/server/contractFallback";
-import { clientKey, hasQuery, jsonError, RateLimiter, rejectQuery, tooMany } from "@/lib/server/http";
+import {
+  fetchContractWithFallback,
+  fetchKlinesWithFallback,
+  summarizeAttempts,
+  type ContractWithFallback,
+  type KlinesWithFallback,
+} from "@/lib/server/contractFallback";
+import { clientKey, jsonError, RateLimiter, rejectQuery, tooMany } from "@/lib/server/http";
 import { contractListing } from "@/lib/server/universe";
 import { isContractSymbol } from "@/lib/symbol";
+import { isShortTimeframe, parseTimeframeQuery, type BiasTimeframe } from "@/lib/timeframes";
 
 export const runtime = "nodejs";
 /**
@@ -40,6 +47,28 @@ function getDetail(symbol: string): Promise<ContractWithFallback> {
   return p;
 }
 
+/** Per (symbol, tf): short timeframes 2s, 30m and up 10s (their candles barely move). */
+const KLINE_MEMO_MAX = 512;
+const klineMemo = new Map<string, { at: number; ttl: number; p: Promise<KlinesWithFallback> }>();
+
+function getKlines(symbol: string, tf: BiasTimeframe): Promise<KlinesWithFallback> {
+  const now = Date.now();
+  const key = `${symbol}|${tf}`;
+  const hit = klineMemo.get(key);
+  if (hit && now - hit.at < hit.ttl) return hit.p;
+  if (klineMemo.size >= KLINE_MEMO_MAX) {
+    for (const [k, v] of klineMemo) if (now - v.at >= v.ttl) klineMemo.delete(k);
+    if (klineMemo.size >= KLINE_MEMO_MAX) klineMemo.delete(klineMemo.keys().next().value!);
+  }
+  const p = fetchKlinesWithFallback(symbol, tf);
+  klineMemo.set(key, { at: now, ttl: isShortTimeframe(tf) ? 2_000 : 10_000, p });
+  p.catch(() => klineMemo.delete(key));
+  return p;
+}
+
+const CACHE_TF_SHORT = "public, s-maxage=5, stale-while-revalidate=10";
+const CACHE_TF_LONG = "public, s-maxage=30, stale-while-revalidate=60";
+
 /**
  * Contract detail for the Inspection Drawer.
  * Security: `symbol` must already be canonical (/^[A-Z0-9]{1,20}_USDT$/). Lowercase, aliases,
@@ -53,7 +82,8 @@ function getDetail(symbol: string): Promise<ContractWithFallback> {
  * the live MEXC WebSocket alone.
  */
 export async function GET(req: Request, ctx: { params: Promise<{ symbol: string }> }) {
-  if (hasQuery(req)) return rejectQuery();
+  const tf = parseTimeframeQuery(req.url);
+  if (tf === null) return rejectQuery("Only ?tf=1m|3m|5m|15m|30m|1h|4h|12h|1d|1w is accepted");
   const { symbol } = await ctx.params;
   // No decodeURIComponent: the router decodes once; a second decode would accept %255F-style smuggling.
   if (!isContractSymbol(symbol)) {
@@ -66,6 +96,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ symbol: string 
   if ((await contractListing(symbol)) === "unlisted") {
     return jsonError(404, "Contract not found", `${symbol} is not an active MEXC contract`, { "Cache-Control": CACHE_404 });
   }
+
+  if (tf !== "1m") return klinesResponse(symbol, tf);
 
   try {
     const r = await getDetail(symbol);
@@ -84,6 +116,29 @@ export async function GET(req: Request, ctx: { params: Promise<{ symbol: string 
       return jsonError(404, "Contract not found", `${symbol} is not an active MEXC contract`, { "Cache-Control": CACHE_404 });
     }
     console.warn(`[api/contract] ${symbol}: cascade failed: ${err instanceof Error ? err.message : String(err)}`);
+    return jsonError(502, "Upstream unavailable", "Upstream error");
+  }
+}
+
+/** `?tf=` (other than 1m): { symbol, tf, source, volumeUnit, klines } for the bias / formation timeframe. */
+async function klinesResponse(symbol: string, tf: BiasTimeframe): Promise<Response> {
+  try {
+    const r = await getKlines(symbol, tf);
+    if (r.klines.length) {
+      return Response.json(
+        { symbol, tf, source: r.source, volumeUnit: r.volumeUnit, klines: r.klines, generatedAt: Date.now() },
+        { headers: { "Cache-Control": isShortTimeframe(tf) ? CACHE_TF_SHORT : CACHE_TF_LONG, "X-History-Source": r.source } },
+      );
+    }
+    console.warn(`[api/contract] ${symbol} ${tf}: no klines anywhere (${summarizeAttempts(r.attempts)})`);
+    return Response.json(
+      { error: "History unavailable", detail: summarizeAttempts(r.attempts), live: true, attempts: r.attempts.map(({ source, outcome }) => ({ source, outcome })) },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  } catch (err) {
+    if (err instanceof MexcError && err.notFound) {
+      return jsonError(404, "Contract not found", `${symbol} is not an active MEXC contract`, { "Cache-Control": CACHE_404 });
+    }
     return jsonError(502, "Upstream unavailable", "Upstream error");
   }
 }
