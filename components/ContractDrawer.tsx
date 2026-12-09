@@ -25,6 +25,7 @@ import type { Candle } from "@/lib/types";
 import { fmtPct, fmtUsd1, makePriceFormatter } from "@/lib/format";
 import type { ContractTicker, HistorySource } from "@/lib/types";
 import { DirectionalBiasBar } from "./DirectionalBiasBar";
+import { ContractLookup } from "./ContractLookup";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { LiquidationsPanel } from "./LiquidationsPanel";
 import { MicroChart } from "./MicroChart";
@@ -181,10 +182,12 @@ function PriceStrip({
   ticker: t,
   priceScale,
   live,
+  source,
 }: {
   ticker: ContractTicker | null;
   priceScale: number | null;
   live: ContractFeed | null;
+  source: HistorySource | null;
 }) {
   const fmt = useMemo(() => makePriceFormatter(t?.lastPrice ?? 0, priceScale), [t?.lastPrice, priceScale]);
   const change = t ? t.riseFallRate * 100 : null;
@@ -205,6 +208,7 @@ function PriceStrip({
           {fmtPct(change)} <span className="text-fg-3">24h</span>
         </div>
       </div>
+      {source && <HistorySourceTag source={source} />}
       <div
         data-testid="drawer-stats-grid"
         className="num grid min-w-0 grid-cols-2 grid-rows-2 gap-x-2.5 gap-y-0.5 text-right text-[10px] leading-tight tabular-nums sm:gap-x-5 sm:gap-y-1 sm:text-[11px]"
@@ -246,7 +250,8 @@ function HistorySourceTag({ source }: { source: HistorySource }) {
       data-source={source}
       title={HIST_TITLE[source]}
       className={cx(
-        "shrink-0 whitespace-nowrap rounded-[2px] border px-1 font-mono text-[10px] leading-[14px] tabular-nums",
+        // Below 360px the stats grid needs the room, so the tag steps aside.
+        "hidden shrink-0 whitespace-nowrap rounded-[2px] border px-1 font-mono text-[10px] leading-[14px] tabular-nums min-[360px]:block",
         live ? "border-alert text-alert" : "border-line text-fg-3",
       )}
     >
@@ -348,8 +353,19 @@ function DrawerSettings() {
   );
 }
 
-export function ContractDrawer({ symbol, seed = null, onClose }: { symbol: string; seed?: ContractSeed | null; onClose: () => void }) {
+export function ContractDrawer({
+  symbol,
+  seed = null,
+  onClose,
+  onOpenContract,
+}: {
+  symbol: string;
+  seed?: ContractSeed | null;
+  onClose: () => void;
+  onOpenContract: (symbol: string) => void;
+}) {
   const [feed, liveFeed] = useContractFeed(symbol, seed);
+  const [lookup, setLookup] = useState("");
   const closeRef = useRef<HTMLButtonElement>(null);
   // Liquidation pings only fire for events received after this moment. The drawer is keyed by
   // symbol, so switching contracts remounts it and re-arms the guard.
@@ -375,14 +391,14 @@ export function ContractDrawer({ symbol, seed = null, onClose }: { symbol: strin
       data-testid="contract-drawer"
       className="drawer-enter fixed inset-0 z-40 flex flex-col bg-panel sm:left-auto sm:top-[44px] sm:w-[520px] sm:border-l sm:border-line"
     >
-      <header className="flex h-[44px] shrink-0 items-center gap-2 border-b border-line px-2 sm:px-3">
+      <header className="relative flex h-[44px] shrink-0 items-center gap-2 border-b border-line px-2 sm:px-3">
         <h2 id="drawer-title" className="num truncate text-[13px] font-semibold" data-testid="drawer-symbol">
           {symbol.replace(/_USDT$/, "")}
-          <span className="font-normal text-fg-3">_USDT</span>
+          <span className="hidden font-normal text-fg-3 min-[360px]:inline">_USDT</span>
         </h2>
         <CopySymbol symbol={symbol} />
-        {/* "Perp" yields its slot to the history-source tag on narrow screens. */}
-        <span className={feed.source ? "hidden sm:contents" : "contents"}>
+        {/* "Perp" yields its slot to the lookup on narrow screens. */}
+        <span className="hidden sm:contents">
           <Badge>Perp</Badge>
         </span>
         {feed.status !== "error" && (
@@ -392,12 +408,21 @@ export function ContractDrawer({ symbol, seed = null, onClose }: { symbol: strin
             aria-label={`MEXC stream ${feed.ws}`}
           />
         )}
-        {feed.source && <HistorySourceTag source={feed.source} />}
+        {/* Jump straight to another contract; the drawer swaps coins and Close returns to the boards. */}
+        <ContractLookup
+          query={lookup}
+          onQuery={setLookup}
+          onOpenContract={onOpenContract}
+          focused
+          menuAlign="container"
+          placeholder="Search"
+          className="min-w-[4.5rem] flex-1 sm:max-w-[11rem]"
+        />
         <a
           href={`https://futures.mexc.com/exchange/${encodeURIComponent(symbol)}`}
           target="_blank"
           rel="noopener noreferrer"
-          className="ml-auto inline-flex h-7 items-center rounded-[3px] border border-line px-2 text-[11px] text-fg-2 hover:text-fg"
+          className="ml-auto inline-flex h-7 shrink-0 items-center rounded-[3px] border border-line px-2 text-[11px] text-fg-2 hover:text-fg"
         >
           Trade ↗
         </a>
@@ -409,7 +434,7 @@ export function ContractDrawer({ symbol, seed = null, onClose }: { symbol: strin
           aria-label="Close inspection drawer (Esc)"
           title="Close (Esc)"
           data-testid="drawer-close"
-          className="inline-flex h-7 w-7 items-center justify-center rounded-[3px] border border-line text-fg-2 hover:text-fg"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[3px] border border-line text-fg-2 hover:text-fg"
         >
           <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.6">
             <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
@@ -506,7 +531,7 @@ function InspectorBody({
   return (
     <>
       {/* Price + 2x2 ticker strip (single row at all widths) */}
-      <PriceStrip ticker={feed.ticker} priceScale={feed.detail?.priceScale ?? null} live={live} />
+      <PriceStrip ticker={feed.ticker} priceScale={feed.detail?.priceScale ?? null} live={live} source={feed.source ?? null} />
 
       {/* Bias */}
       <div className="border-b border-line px-2 pb-3 pt-2.5 sm:px-3">

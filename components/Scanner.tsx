@@ -33,7 +33,11 @@ function normalize(q: string): string {
 }
 
 function focusVisibleSearch(): void {
-  const inputs = document.querySelectorAll<HTMLInputElement>("input[data-symbol-search]");
+  // The open drawer's lookup first: on mobile the drawer covers the top bar.
+  const inputs = [
+    ...document.querySelectorAll<HTMLInputElement>("[data-testid=contract-drawer] input[data-symbol-search]"),
+    ...document.querySelectorAll<HTMLInputElement>("input[data-symbol-search]"),
+  ];
   for (const el of inputs) {
     if (el.offsetParent !== null) {
       el.focus();
@@ -51,7 +55,16 @@ export function Scanner() {
   const { volume, auditionVolume } = useAudioVolume();
   const [query, setQuery] = useState("");
   const [inspect, setInspect] = useState<string | null>(null);
-  const closeDrawer = useCallback(() => setInspect(null), []);
+  // Closing the drawer (or opening a coin from a lookup) always lands on the full boards: the
+  // search that found a coin never stays behind as a one-row filter.
+  const closeDrawer = useCallback(() => {
+    setInspect(null);
+    setQuery("");
+  }, []);
+  const openContract = useCallback((symbol: string) => {
+    setQuery("");
+    setInspect(symbol);
+  }, []);
   // Single-Coin Focus Mode while the drawer is open: see useScanner.
   const { snap, resyncing } = useScanner(inspect);
 
@@ -114,7 +127,7 @@ export function Scanner() {
         return;
       }
       if (e.key === "Escape") {
-        setInspect(null);
+        closeDrawer();
         return;
       }
       if (e.key === "1" || e.key === "2" || e.key === "3") setTf(TIMEFRAMES[Number(e.key) - 1]);
@@ -126,7 +139,7 @@ export function Scanner() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [setTf, toggleTheme]);
+  }, [setTf, toggleTheme, closeDrawer]);
 
   // Ranks the contracts that pass the volume filter. Values for every timeframe are already in memory,
   // so switching timeframe is just a re-sort with no refetch.
@@ -200,7 +213,7 @@ export function Scanner() {
         theme={theme}
         onTheme={setTheme}
         onTestPing={onTestPing}
-        onOpenContract={setInspect}
+        onOpenContract={openContract}
         focused={inspect !== null}
       />
 
@@ -251,7 +264,7 @@ export function Scanner() {
       />
 
       {/* Keyed by symbol: switching contracts tears down one feed (sending unsubs) and starts the next. */}
-      {inspect && <ContractDrawer key={inspect} symbol={inspect} seed={seedFor(inspect, frozen?.rows ?? snap.rows)} onClose={closeDrawer} />}
+      {inspect && <ContractDrawer key={inspect} symbol={inspect} seed={seedFor(inspect, frozen?.rows ?? snap.rows)} onClose={closeDrawer} onOpenContract={openContract} />}
     </div>
   );
 }

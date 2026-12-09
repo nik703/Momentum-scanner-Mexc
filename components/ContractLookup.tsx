@@ -18,6 +18,7 @@ export function ContractLookup({
   focused,
   className,
   menuAlign = "left",
+  placeholder = "Symbol / lookup",
 }: {
   query: string;
   onQuery: (q: string) => void;
@@ -25,8 +26,12 @@ export function ContractLookup({
   /** Drawer open: search only the in-memory list and never fetch /api/symbols. */
   focused: boolean;
   className?: string;
-  /** Edge the (min 16rem) results list hangs from; "right" keeps it on screen near the right edge. */
-  menuAlign?: "left" | "right";
+  /**
+   * Where the (min 16rem) results list hangs: under the input from its left or right edge, or
+   * "container": full width of the nearest positioned ancestor (a narrow input inside a bar).
+   */
+  menuAlign?: "left" | "right" | "container";
+  placeholder?: string;
 }) {
   const uni = useContractUniverse();
   const listId = useId();
@@ -66,7 +71,7 @@ export function ContractLookup({
   }
 
   return (
-    <div className={cx("relative", className)}>
+    <div className={cx(menuAlign !== "container" && "relative", className)}>
       <label className="relative flex h-7 items-center">
         <span className="sr-only">Search or look up any MEXC USDT-M contract</span>
         <svg
@@ -102,7 +107,7 @@ export function ContractLookup({
           }}
           onBlur={() => setOpen(false)}
           onKeyDown={onKeyDown}
-          placeholder="Symbol / lookup"
+          placeholder={placeholder}
           autoComplete="off"
           spellCheck={false}
           className="num h-full w-full rounded-[3px] border border-line bg-canvas pl-6 pr-6 text-[12px] uppercase text-fg placeholder:normal-case placeholder:text-fg-3 focus:border-line-strong focus:outline-none"
@@ -119,7 +124,7 @@ export function ContractLookup({
           aria-label="Matching contracts"
           className={cx(
             "absolute top-full z-50 mt-1 min-w-[16rem] border border-line bg-panel",
-            menuAlign === "right" ? "right-0 w-full" : "left-0 right-0",
+            menuAlign === "right" ? "right-0 w-full" : menuAlign === "container" ? "left-1 right-1" : "left-0 right-0",
           )}
         >
           {results.length === 0 ? (
