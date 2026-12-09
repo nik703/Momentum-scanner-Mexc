@@ -19,7 +19,7 @@ import {
 /**
  * The 8 public cross-exchange sources of the Contract Inspection Drawer. Every one is a true
  * forced-liquidation stream; venues that only publish trades (taker flow) are deliberately not
- * sources. All unauthenticated. AlphaX is omitted: it has no public futures / liquidation WebSocket API.
+ * sources. All unauthenticated.
  */
 export const SOURCE_IDS = ["binance", "okx", "bybit", "bitget", "gate", "kraken", "htx", "dydx"] as const;
 export type SourceId = (typeof SOURCE_IDS)[number];

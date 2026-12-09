@@ -1,20 +1,23 @@
 import {
-  applyTradeToMin1,
+  applyPriceTick,
   fromContractKline,
   mergeMin1,
+  MIN1_KEEP,
+  MIN1_MS,
   parseDealPush,
   parseKlinePush,
+  reconcileKline,
   SEC1_KEEP,
   SEC1_MS,
   SEC10_KEEP,
   SEC10_MS,
-  touchMin1Price,
   TradeCandleBuilder,
+  type PriceTick,
   type Trade,
 } from "./candles.ts";
 import { mexcSocket, type MexcMessage } from "./mexcSocket.ts";
 import type { SocketStatus } from "./reconnectingSocket.ts";
-import { MAX_PRICE, saneTs } from "./sanitize.ts";
+import { MAX_PRICE, normalizeTimestampMs, saneTs } from "./sanitize.ts";
 import { fetchContractInBrowser } from "./clientContractFallback.ts";
 import { VENUE_ORDER, type VenueId } from "./contractHistory.ts";
 import { baseAsset } from "./symbol.ts";
@@ -22,6 +25,10 @@ import type { ApiError, Candle, ContractDetail, ContractTicker, HistorySource } 
 
 const FLUSH_MS = 250;
 const FETCH_TIMEOUT_MS = 15_000;
+/** Candles kept on an attached bias-timeframe series (REST gives 60; live ticks may append more). */
+export const TF_SERIES_KEEP = 120;
+/** Clock samples (frame `ts` minus local receive time) kept for the exchange-clock estimate. */
+const CLOCK_SAMPLES = 32;
 const VENUES: ReadonlySet<string> = new Set(VENUE_ORDER);
 
 /** What the main page already knows about a contract (scanner row / lookup list). Seeds the drawer. */
@@ -135,7 +142,10 @@ export interface LiveView {
   min1: readonly Candle[];
   sec10: readonly Candle[];
   sec1: readonly Candle[];
-  /** Latest trade / ticker price, or null before the first one. */
+  /**
+   * The live price: the newest of the last deal, ticker and kline close by exchange time. Every
+   * buffer's newest candle closes at it, so header, price line and candle tips always agree.
+   */
   price: number | null;
   /** Bumped on every applied tick. */
   seq: number;
@@ -163,7 +173,7 @@ export class ContractFeed {
   private offStatus: (() => void) | null = null;
   private abort: AbortController | null = null;
   private flushTimer: ReturnType<typeof setInterval> | null = null;
-  private secTimer: ReturnType<typeof setInterval> | null = null;
+  private secTimer: ReturnType<typeof setTimeout> | null = null;
   private min1: Candle[] = [];
   private sec10 = new TradeCandleBuilder(SEC10_MS, SEC10_KEEP, null);
   private sec1 = new TradeCandleBuilder(SEC1_MS, SEC1_KEEP, null);
@@ -186,6 +196,16 @@ export class ContractFeed {
   private mode: HistorySource | null = null;
   private tickListeners = new Set<() => void>();
   private tickSeq = 0;
+  /**
+   * The single live price and its exchange time. The newest time wins (deal `t`, ticker
+   * `timestamp`, kline frame `ts`), so a late or out-of-order frame can never roll it back.
+   */
+  private px: { price: number; ts: number } | null = null;
+  /** Bias-timeframe series (3m … 1w) kept live in the same synchronous tick as the 1M/10S/1S buffers. */
+  private sinks = new Set<{ series: Candle[]; intervalMs: number; keep: number }>();
+  /** Exchange clock minus local clock (ms): 10S/1S padding runs on exchange time. */
+  private clockOffset = 0;
+  private clockSamples: number[] = [];
 
   constructor(
     readonly symbol: string,
@@ -233,9 +253,29 @@ export class ContractFeed {
     min1: this.min1,
     sec10: this.sec10.series,
     sec1: this.sec1.series,
-    price: this.ticker?.lastPrice ?? this.min1[this.min1.length - 1]?.c ?? null,
+    price: this.px?.price ?? this.ticker?.lastPrice ?? this.min1[this.min1.length - 1]?.c ?? null,
     seq: this.tickSeq,
   });
+
+  /**
+   * Keeps a bias-timeframe series (3m … 1w, oldest first) live: every deal / ticker / kline price
+   * mutates its newest candle in the same synchronous tick as the 1M/10S/1S buffers (same bucket:
+   * close/high/low/volume; next bucket: a new candle opening at the previous close). The REST answer
+   * can lag the stream, so it is brought to the live price on attach. Returns a detach function.
+   */
+  attachSeries = (series: Candle[], intervalMs: number, keep = TF_SERIES_KEEP): (() => void) => {
+    const sink = { series, intervalMs, keep };
+    this.sinks.add(sink);
+    if (this.px && applyPriceTick(series, intervalMs, keep, this.pxTick(this.px))) this.tick();
+    return () => {
+      this.sinks.delete(sink);
+    };
+  };
+
+  /** Exchange-clock estimate (local clock + the offset learned from frame timestamps). */
+  serverNow(): number {
+    return Date.now() + this.clockOffset;
+  }
 
   private tick() {
     this.tickSeq++;
@@ -253,12 +293,28 @@ export class ContractFeed {
       this.emit();
     });
     this.flushTimer = setInterval(() => this.flush(), FLUSH_MS);
-    this.secTimer = setInterval(() => {
-      const now = Date.now();
-      const a = this.sec1.advance(now);
-      const b = this.sec10.advance(now);
-      if (a || b) this.dirty = true;
-    }, 1000);
+    this.scheduleSecond();
+  }
+
+  /**
+   * Pads the 10S/1S buffers right after each exchange-clock second boundary, so a quiet tape still
+   * opens its next candle on time, and repaints at once (onTick) instead of at the next flush.
+   */
+  private scheduleSecond() {
+    const now = this.serverNow();
+    const delay = SEC1_MS - (((now % SEC1_MS) + SEC1_MS) % SEC1_MS) + 2;
+    this.secTimer = setTimeout(() => {
+      this.secTimer = null;
+      if (!this.running) return;
+      const t = this.serverNow();
+      const a = this.sec1.advance(t);
+      const b = this.sec10.advance(t);
+      if (a || b) {
+        this.dirty = true;
+        this.tick();
+      }
+      this.scheduleSecond();
+    }, delay);
   }
 
   /** Detaches from the shared socket, aborts in-flight fetches and clears timers. Unsub frames come from the focus owner. */
@@ -271,7 +327,7 @@ export class ContractFeed {
     this.abort?.abort();
     this.abort = null;
     if (this.flushTimer) clearInterval(this.flushTimer);
-    if (this.secTimer) clearInterval(this.secTimer);
+    if (this.secTimer) clearTimeout(this.secTimer);
     this.flushTimer = this.secTimer = null;
   }
 
@@ -454,7 +510,8 @@ export class ContractFeed {
       this.sec10.addTrade(t);
       this.sec1.addTrade(t);
     }
-    const now = Date.now();
+    this.syncTips();
+    const now = this.serverNow();
     this.sec10.advance(now);
     this.sec1.advance(now);
   }
@@ -510,17 +567,29 @@ export class ContractFeed {
       this.sec10.addTrade(t);
       this.sec1.addTrade(t);
     }
-    const now = Date.now();
+    // MEXC's own REST answer can be newer than the stream's last tick (another venue's prices and
+    // clock are not MEXC's, so fallback history never moves the live price).
+    if ((detail.source ?? "MEXC") === "MEXC") {
+      const rt = detail.ticker;
+      const rts = normalizeTimestampMs(rt.timestamp);
+      if (rt.lastPrice > 0 && saneTs(rts)) this.offerPrice(rt.lastPrice, rts);
+      const lt = merged[merged.length - 1];
+      if (lt) this.offerPrice(lt.p, lt.t);
+    }
+    this.syncTips();
+    const now = this.serverNow();
     this.sec10.advance(now);
     this.sec1.advance(now);
 
+    this.ticker = { ...detail.ticker, ...(this.ticker ?? {}) };
+    this.syncTickerPrice();
     this.snap = {
       ...this.snap,
       status: "ready",
       error: null,
       source: detail.source ?? "MEXC",
       detail,
-      ticker: (this.ticker = { ...detail.ticker, ...(this.ticker ?? {}) }),
+      ticker: this.ticker,
       min1: this.min1.slice(),
       sec10: this.sec10.series.slice(),
       sec1: this.sec1.series.slice(),
@@ -550,119 +619,190 @@ export class ContractFeed {
   private onMessage(msg: MexcMessage) {
     // Ignore late frames from a previous symbol on a shared or reconnecting socket.
     if (typeof msg.symbol === "string" && msg.symbol !== this.symbol) return;
+    const ft = typeof msg.ts === "number" ? normalizeTimestampMs(msg.ts) : Number.NaN;
+    const frameTs = saneTs(ft) ? ft : null;
+    if (frameTs !== null) this.observeClock(frameTs);
 
     switch (msg.channel) {
-      case "push.kline": {
-        const c = parseKlinePush(msg.data);
-        if (c) {
-          mergeMin1(this.min1, c);
-          this.liveMinutes.add(c.t);
-          if (this.liveMinutes.size > 240) this.liveMinutes = new Set([...this.liveMinutes].slice(-120));
-          this.dirty = true;
-          // After the merge, so history re-applied by this frame already includes it.
-          this.observeCs(c.a, c.v, c.c);
-          this.tick();
-        }
+      case "push.kline":
+        this.onKline(msg.data, frameTs);
         break;
-      }
-      case "push.deal": {
-        const trades = parseDealPush(msg.data);
-        let added = 0;
-        for (const t of trades) {
-          if (t.id) {
-            if (this.tradeIds.has(t.id)) continue; // already in the REST history
-            this.tradeIds.add(t.id);
-          }
-          this.tradeLog.push(t);
-          // Every fill moves all three timeframes at once: 10S and 1S from the builders, and the
-          // forming 1M candle in place (push.kline later replaces it with MEXC's own OHLCV).
-          this.sec10.addTrade(t);
-          this.sec1.addTrade(t);
-          applyTradeToMin1(this.min1, t, this.cs);
-          this.lastTradeAt = t.t;
-          added++;
-        }
-        // Trades arrive far more often than push.ticker (~1/s): advance lastPrice from the newest
-        // fill so the headline, watermark and price line never lag the tape.
-        const newest = trades[trades.length - 1];
-        if (added && this.ticker && newest.t >= this.ticker.timestamp) {
-          this.ticker = { ...this.ticker, lastPrice: newest.p, timestamp: newest.t };
-        }
-        if (this.tradeLog.length > MAX_DEALS) {
-          const drop = this.tradeLog.splice(0, this.tradeLog.length - MAX_DEALS);
-          for (const t of drop) {
-            if (t.id) this.tradeIds.delete(t.id);
-            this.compacted.add(t);
-          }
-        }
-        if (added) {
-          this.dirty = true;
-          this.tick();
-        }
+      case "push.deal":
+        this.onDeals(msg.data);
         break;
-      }
-      case "push.ticker": {
-        if (!isObj(msg.data)) break;
-        const d = msg.data;
-        this.observeCs(d.amount24, d.volume24, d.lastPrice);
-        const prev = this.ticker;
-        const POSITIVE = new Set<keyof ContractTicker>(["lastPrice", "fairPrice", "indexPrice", "high24Price", "lower24Price"]);
-        const pick = (k: keyof ContractTicker): number | undefined => {
-          const v = d[k];
-          if (typeof v !== "number" || !Number.isFinite(v)) return undefined;
-          // Prices must be positive and plausible; a far-future timestamp would lock lastPrice forever.
-          if (POSITIVE.has(k) && !(v > 0 && v <= MAX_PRICE)) return undefined;
-          if (k === "timestamp" && !saneTs(v)) return undefined;
-          if ((k === "amount24" || k === "volume24" || k === "holdVol") && v < 0) return undefined;
-          return v;
-        };
-        const next: Partial<ContractTicker> = {};
-        const prevPrice = prev?.lastPrice ?? null;
-        for (const k of [
-          "lastPrice", "fairPrice", "indexPrice", "fundingRate", "amount24", "volume24",
-          "riseFallRate", "high24Price", "lower24Price", "holdVol", "timestamp",
-        ] as const) {
-          const v = pick(k);
-          if (v !== undefined) next[k] = v;
-        }
-        if (prev) {
-          // An older ticker frame must not roll lastPrice back behind a newer trade.
-          if (next.timestamp !== undefined && next.timestamp < prev.timestamp) {
-            delete next.lastPrice;
-            delete next.timestamp;
-          }
-          this.ticker = { ...prev, ...next };
-        }
-        else if (next.lastPrice !== undefined) {
-          this.ticker = {
-            lastPrice: next.lastPrice,
-            fairPrice: next.fairPrice ?? next.lastPrice,
-            indexPrice: next.indexPrice ?? next.lastPrice,
-            fundingRate: next.fundingRate ?? 0,
-            amount24: next.amount24 ?? 0,
-            volume24: next.volume24 ?? 0,
-            riseFallRate: next.riseFallRate ?? 0,
-            high24Price: next.high24Price ?? next.lastPrice,
-            lower24Price: next.lower24Price ?? next.lastPrice,
-            holdVol: next.holdVol ?? 0,
-            timestamp: next.timestamp ?? Date.now(),
-          };
-        }
-        this.dirty = true;
-        // A new last price moves the forming candle of every timeframe right away.
-        const px = this.ticker?.lastPrice;
-        if (next.lastPrice !== undefined && px !== undefined && px !== prevPrice) {
-          const now = Date.now();
-          touchMin1Price(this.min1, px, this.ticker?.timestamp || now);
-          this.sec10.touchPrice(px, now);
-          this.sec1.touchPrice(px, now);
-          this.tick();
-        }
+      case "push.ticker":
+        this.onTicker(msg.data, frameTs);
         break;
-      }
       default:
         break;
     }
+  }
+
+  /**
+   * Frame `ts` is the exchange's send time, so (ts - receive time) is the clock offset minus the
+   * latency. The median of recent samples is used: one odd frame can't shift the padding clock, and
+   * running a latency behind only means a quiet bucket opens a few ms late.
+   */
+  private observeClock(frameTs: number) {
+    this.clockSamples.push(frameTs - Date.now());
+    if (this.clockSamples.length > CLOCK_SAMPLES) this.clockSamples.shift();
+    const sorted = [...this.clockSamples].sort((a, b) => a - b);
+    this.clockOffset = sorted[sorted.length >> 1];
+  }
+
+  private pxTick(px: { price: number; ts: number }): PriceTick {
+    return { price: px.price, vol: 0, turnover: 0, ts: px.ts, newest: true };
+  }
+
+  /** A price candidate from REST: becomes the live price only if it is newer. */
+  private offerPrice(price: number, ts: number) {
+    if (price > 0 && (this.px === null || ts > this.px.ts)) this.px = { price, ts };
+  }
+
+  /** Re-applies the live price to (re)built buffers, so every newest candle closes at it. */
+  private syncTips(): boolean {
+    const px = this.px;
+    if (!px) return false;
+    return this.fanOut(this.pxTick(px), null, true);
+  }
+
+  /** ticker.lastPrice / timestamp follow the live price (the snapshot's ticker agrees with the header). */
+  private syncTickerPrice() {
+    const px = this.px;
+    const t = this.ticker;
+    if (px && t && (t.lastPrice !== px.price || t.timestamp !== px.ts)) this.ticker = { ...t, lastPrice: px.price, timestamp: px.ts };
+  }
+
+  /**
+   * onPriceTick fan-out: one price event mutates the newest candle of every buffer (1M, 10S, 1S
+   * and attached bias-timeframe series) in place. A fill carries its volume; a ticker or kline price
+   * only moves close/high/low (and opens the next bucket when it falls in one). The newest price
+   * becomes the live price.
+   */
+  private fanOut(t: PriceTick, trade: Trade | null, min1: boolean): boolean {
+    let changed = false;
+    if (min1 && applyPriceTick(this.min1, MIN1_MS, MIN1_KEEP, t)) changed = true;
+    if (trade) {
+      if (this.sec10.addTrade(trade)) changed = true;
+      if (this.sec1.addTrade(trade)) changed = true;
+    } else {
+      if (this.sec10.touchPrice(t.price, t.ts)) changed = true;
+      if (this.sec1.touchPrice(t.price, t.ts)) changed = true;
+    }
+    for (const s of this.sinks) if (applyPriceTick(s.series, s.intervalMs, s.keep, t)) changed = true;
+    if (t.newest) this.px = { price: t.price, ts: t.ts };
+    return changed;
+  }
+
+  private onKline(data: unknown, frameTs: number | null) {
+    const k = parseKlinePush(data);
+    if (!k) return;
+    // A kline moves the close only when it is fresher than the last deal / ticker price; otherwise it
+    // just reconciles high, low and volume (it may have been built a moment before that price).
+    const px = this.px;
+    const fresh = px === null || (frameTs !== null && frameTs > px.ts);
+    reconcileKline(this.min1, k, fresh);
+    this.liveMinutes.add(k.t);
+    if (this.liveMinutes.size > 240) this.liveMinutes = new Set([...this.liveMinutes].slice(-120));
+    // A fresh close of the forming minute is the live price: 10S, 1S and the bias timeframe follow it.
+    if (fresh && this.min1[this.min1.length - 1]?.t === k.t) {
+      this.fanOut({ price: k.c, vol: 0, turnover: 0, ts: frameTs ?? this.serverNow(), newest: true }, null, false);
+      this.syncTickerPrice();
+    }
+    this.dirty = true;
+    // After the merge, so history re-applied by this frame already includes it.
+    this.observeCs(k.a, k.v, k.c);
+    this.tick();
+  }
+
+  private onDeals(data: unknown) {
+    const trades = parseDealPush(data); // oldest first
+    let added = 0;
+    for (const t of trades) {
+      if (t.id) {
+        if (this.tradeIds.has(t.id)) continue; // already in the REST history
+        this.tradeIds.add(t.id);
+      }
+      this.tradeLog.push(t);
+      // Every fill moves all timeframes at once: the forming 1M candle, the 10S/1S builders and any
+      // attached bias-timeframe series. Only the newest fill sets the close (and the live price).
+      const raw = this.cs ? t.p * t.v * this.cs : 0;
+      const newest = this.px === null || t.t >= this.px.ts;
+      this.fanOut({ price: t.p, vol: t.v, turnover: Number.isFinite(raw) ? raw : 0, ts: t.t, newest }, t, true);
+      if (this.lastTradeAt === null || t.t > this.lastTradeAt) this.lastTradeAt = t.t;
+      added++;
+    }
+    if (this.tradeLog.length > MAX_DEALS) {
+      const drop = this.tradeLog.splice(0, this.tradeLog.length - MAX_DEALS);
+      for (const t of drop) {
+        if (t.id) this.tradeIds.delete(t.id);
+        this.compacted.add(t);
+      }
+    }
+    if (added) {
+      // Trades arrive far more often than push.ticker (~1/s): the headline never lags the tape.
+      this.syncTickerPrice();
+      this.dirty = true;
+      this.tick();
+    }
+  }
+
+  private onTicker(data: unknown, frameTs: number | null) {
+    if (!isObj(data)) return;
+    const d = data;
+    this.observeCs(d.amount24, d.volume24, d.lastPrice);
+    const prev = this.ticker;
+    const POSITIVE = new Set<keyof ContractTicker>(["lastPrice", "fairPrice", "indexPrice", "high24Price", "lower24Price"]);
+    const pick = (k: keyof ContractTicker): number | undefined => {
+      const v = d[k];
+      if (typeof v !== "number" || !Number.isFinite(v)) return undefined;
+      // Prices must be positive and plausible; a far-future timestamp would lock lastPrice forever.
+      if (POSITIVE.has(k) && !(v > 0 && v <= MAX_PRICE)) return undefined;
+      if (k === "timestamp") {
+        const ms = normalizeTimestampMs(v);
+        return saneTs(ms) ? ms : undefined;
+      }
+      if ((k === "amount24" || k === "volume24" || k === "holdVol") && v < 0) return undefined;
+      return v;
+    };
+    const next: Partial<ContractTicker> = {};
+    for (const k of [
+      "lastPrice", "fairPrice", "indexPrice", "fundingRate", "amount24", "volume24",
+      "riseFallRate", "high24Price", "lower24Price", "holdVol", "timestamp",
+    ] as const) {
+      const v = pick(k);
+      if (v !== undefined) next[k] = v;
+    }
+    const last = next.lastPrice;
+    const ts = next.timestamp ?? frameTs ?? this.serverNow();
+    // lastPrice and timestamp belong to the live price (newest exchange time wins).
+    delete next.lastPrice;
+    delete next.timestamp;
+    if (prev) this.ticker = { ...prev, ...next };
+    else if (last !== undefined) {
+      this.ticker = {
+        lastPrice: last,
+        fairPrice: next.fairPrice ?? last,
+        indexPrice: next.indexPrice ?? last,
+        fundingRate: next.fundingRate ?? 0,
+        amount24: next.amount24 ?? 0,
+        volume24: next.volume24 ?? 0,
+        riseFallRate: next.riseFallRate ?? 0,
+        high24Price: next.high24Price ?? last,
+        lower24Price: next.lower24Price ?? last,
+        holdVol: next.holdVol ?? 0,
+        timestamp: ts,
+      };
+    }
+    this.dirty = true;
+    // A newer last price moves the forming candle of every timeframe right away (an older ticker
+    // frame must not roll the price back behind a newer trade).
+    if (last !== undefined && (this.px === null || ts >= this.px.ts)) {
+      const before = this.px?.price;
+      const changed = this.fanOut({ price: last, vol: 0, turnover: 0, ts, newest: true }, null, true);
+      if (changed || before !== last) this.tick();
+    }
+    this.syncTickerPrice();
   }
 
   private flush() {

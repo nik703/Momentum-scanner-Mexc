@@ -1,5 +1,5 @@
 import { mapLimit } from "../mexc.ts";
-import { priceNum, saneTs } from "../sanitize.ts";
+import { normalizeTimestampMs, priceNum, saneTs } from "../sanitize.ts";
 import type { BootstrapPayload, BootstrapSource, BootstrapSymbol, UniverseItem } from "../types.ts";
 import { fetchJsonStatus } from "./upstream.ts";
 
@@ -48,8 +48,7 @@ interface Venue {
 
 const toMexc = (base: string) => (/^[A-Z0-9]{1,20}$/.test(base) ? `${base}_USDT` : null);
 const quad = (t: unknown, o: unknown, c: unknown, a: unknown): [number, number, number, number] | null => {
-  let ts = n(t);
-  if (ts < 1e12) ts *= 1000;
+  const ts = normalizeTimestampMs(n(t));
   const O = priceNum(o);
   const C = priceNum(c);
   const A = n(a);

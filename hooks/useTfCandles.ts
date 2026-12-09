@@ -1,13 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { getTf, getTfError, loadTf, patchLiveCandle, peekTf, subscribeTf, tfTtlMs, type TfSeries } from "@/lib/tfCandles";
+import { getTf, getTfError, loadTf, peekTf, subscribeTf, tfTtlMs, type TfSeries } from "@/lib/tfCandles";
 import { TF_MS, type BiasTimeframe } from "@/lib/timeframes";
-import type { LiveView } from "@/lib/contractFeed";
+import type { Candle } from "@/lib/types";
 
+/** The drawer's ContractFeed: applies every live price to an attached series in the same tick as its own buffers. */
 interface LiveSource {
-  onTick: (fn: () => void) => () => void;
-  live: () => LiveView;
+  attachSeries: (series: Candle[], intervalMs: number) => () => void;
 }
 
 export interface TfCandlesState {
@@ -20,8 +20,9 @@ export interface TfCandlesState {
 /**
  * Candles for the drawer's bias timeframe, from the shared (symbol, tf) cache. A cached series
  * renders immediately; a stale or missing one is (re)loaded once, then refreshed on its TTL while
- * this timeframe stays selected. Every live tick patches the newest candle in place, so the chart
- * repaints it on the next frame without waiting for a refresh.
+ * this timeframe stays selected. The series is attached to the live feed, which mutates its newest
+ * candle on every deal / ticker / kline price (or opens the next one), so the chart repaints it on
+ * the next animation frame without waiting for a refresh.
  */
 export function useTfCandles(
   symbol: string,
@@ -67,19 +68,11 @@ export function useTfCandles(
     };
   }, [symbol, tf, native]);
 
-  // Live ticks: newest candle close/high/low (or the next candle) from the feed's Min1 buffer.
+  // Live ticks: the feed mutates this series in place (re-attached when a refresh replaces it).
   useEffect(() => {
-    if (native || !live) return;
-    const interval = TF_MS[tf];
-    const apply = () => {
-      const s = getTf(symbol, tf);
-      if (!s) return;
-      const v = live.live();
-      patchLiveCandle(s.candles, interval, v.min1[v.min1.length - 1], v.price);
-    };
-    apply();
-    return live.onTick(apply);
-  }, [symbol, tf, native, live]);
+    if (native || !live || !series) return;
+    return live.attachSeries(series.candles, TF_MS[tf]);
+  }, [native, live, series, tf]);
 
   return {
     series,

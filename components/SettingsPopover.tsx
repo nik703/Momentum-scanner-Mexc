@@ -16,6 +16,10 @@ import { cx } from "./ui/primitives";
 
 const OPEN_EVENT = "mx:open-settings";
 
+/** Source repository (`git remote get-url origin`), linked at the foot of every settings cog. */
+export const REPO_URL = "https://github.com/nik703/Momentum-scanner-Mexc";
+const REPO_PATH = REPO_URL.replace(/^https:\/\//, "");
+
 /**
  * Opens a SettingsPopover by its testId from elsewhere in the UI (e.g. the drawer's
  * "Sources (n/8)" button), optionally scrolling a section of the panel into view.
@@ -40,7 +44,7 @@ function CogIcon() {
  * Dismissal is layered. Click outside closes it. Escape closes the popover FIRST: a
  * capture-phase window listener runs before the app's bubble-phase Escape handler (which closes
  * the Contract Inspection Drawer) and stops the event there, so the drawer stays open. A second
- * Escape then reaches the drawer.
+ * Escape then reaches the drawer. The panel always ends with the source-repository link.
  */
 export function SettingsPopover({
   label,
@@ -126,6 +130,19 @@ export function SettingsPopover({
           className="num absolute right-0 top-full z-[60] mt-1 max-h-[calc(100dvh-96px)] w-[256px] overflow-y-auto overscroll-contain rounded-[3px] border border-line bg-panel py-1 text-[11.5px] tabular-nums"
         >
           {children}
+          <div className="px-2.5 pb-0.5 pt-1.5" data-section="repo">
+            <a
+              href={REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={`${REPO_PATH} (opens in a new tab)`}
+              data-testid={`${testId}-github`}
+              className="font-mono text-[11px] tabular-nums text-fg-3 hover:text-fg hover:underline"
+            >
+              GitHub <span aria-hidden>↗</span>
+              <span className="sr-only"> repository {REPO_PATH} (opens in a new tab)</span>
+            </a>
+          </div>
         </div>
       )}
     </div>
@@ -433,7 +450,6 @@ export function DataSourcesSection({ testIdPrefix }: { testIdPrefix: string }) {
           );
         })}
       </div>
-      <p className="px-2.5 pb-0.5 pt-1 text-[10px] leading-tight text-fg-3">AlphaX omitted (no public futures WS API).</p>
     </div>
   );
 }

@@ -9,15 +9,16 @@ import type { Candle, ContractKline, HistorySource } from "./types.ts";
  *  - keyed by (symbol, tf); fresh for 30s (≤ 15m) or 120s (≥ 30m), so switching the dropdown back
  *    and forth is instant and never refetches inside the TTL
  *  - concurrent loads of one key share one request
- *  - the newest candle is patched in place from live WebSocket ticks (patchLiveCandle), so the
- *    chart and the formation detector see the live close/high/low between refreshes
+ *  - the selected series is attached to the drawer's live feed (ContractFeed.attachSeries), which
+ *    mutates its newest candle on every deal / ticker / kline price, so the chart and the formation
+ *    detector see the live close/high/low between refreshes
  *  - /api/contract/[symbol]?tf= first; on 502/503/network the same venue cascade from the browser
  */
 
 export interface TfSeries {
   symbol: string;
   tf: BiasTimeframe;
-  /** Oldest first. Mutated in place by patchLiveCandle. v = contracts when known, a = USDT. */
+  /** Oldest first. Mutated in place by the live feed. v = contracts when known, a = USDT. */
   candles: Candle[];
   source: HistorySource;
   fetchedAt: number;
@@ -49,8 +50,8 @@ export function toCandles(klines: readonly ContractKline[], volumeUnit: "contrac
 }
 
 /**
- * A refreshed series replaces the cached one, but the live-patched tail is kept: the REST answer
- * can be a few seconds (CDN) behind what the WebSocket already showed.
+ * A refreshed series replaces the cached one, but the live tail is kept: the REST answer can be a
+ * few seconds (CDN) behind what the WebSocket already showed.
  */
 function mergeTail(next: Candle[], prev: readonly Candle[] | undefined): Candle[] {
   if (!prev?.length || !next.length) return next;
@@ -155,32 +156,6 @@ export function loadTf(symbol: string, tf: BiasTimeframe, o: LoadOptions = {}): 
     .finally(() => inflight.delete(k));
   inflight.set(k, p);
   return p;
-}
-
-/**
- * Applies the live Min1 candle (and last price) to the newest candle of a coarser series, in place.
- * Same bucket: close = price, high/low extended. A Min1 candle past the newest bucket opens the next
- * bucket(s), stepping from the newest open time (so weekly candles keep their Monday anchor).
- * O(1). Returns whether anything changed.
- */
-export function patchLiveCandle(series: Candle[], intervalMs: number, m1: Candle | undefined, price: number | null): boolean {
-  const last = series[series.length - 1];
-  if (!last || !m1 || !(intervalMs > 0)) return false;
-  const px = price !== null && price > 0 ? price : m1.c;
-  if (!(px > 0) || m1.t < last.t) return false;
-  if (m1.t >= last.t + intervalMs) {
-    const k = Math.floor((m1.t - last.t) / intervalMs);
-    series.push({ t: last.t + k * intervalMs, o: m1.o, h: Math.max(m1.h, px), l: Math.min(m1.l, px), c: px, v: m1.v, a: m1.a });
-    if (series.length > 120) series.splice(0, series.length - 120);
-    return true;
-  }
-  const h = Math.max(last.h, m1.h, px);
-  const l = Math.min(last.l, m1.l > 0 ? m1.l : px, px);
-  if (h === last.h && l === last.l && px === last.c) return false;
-  last.h = h;
-  last.l = l;
-  last.c = px;
-  return true;
 }
 
 export const tfIntervalMs = (tf: BiasTimeframe): number => TF_MS[tf];

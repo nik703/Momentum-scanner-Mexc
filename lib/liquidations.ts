@@ -1,4 +1,4 @@
-import { MAX_NOTIONAL_USD, MAX_QTY, positiveNum, priceNum, safeJsonParse, saneTs } from "./sanitize.ts";
+import { MAX_NOTIONAL_USD, MAX_QTY, normalizeTimestampMs, positiveNum, priceNum, safeJsonParse, saneTs } from "./sanitize.ts";
 import { stripMultiplier } from "./symbol.ts";
 
 /** Short venue code shown in the tape. */
@@ -48,7 +48,8 @@ function parse(raw: unknown): unknown {
 function eventTs(candidates: readonly unknown[], receivedAt: number): number {
   for (const c of candidates) {
     const n = posNum(c);
-    if (n !== null && saneTs(n, receivedAt)) return n;
+    const ms = n === null ? null : normalizeTimestampMs(n);
+    if (ms !== null && saneTs(ms, receivedAt)) return ms;
   }
   return receivedAt;
 }

@@ -9,7 +9,7 @@
  * symbol (`volumeUnit: "base"`), turnover in USDT, prices in MEXC's quote convention. The client
  * converts base quantities into MEXC contracts once it knows MEXC's contract size.
  */
-import { finiteNum, priceNum, saneTs } from "./sanitize.ts";
+import { finiteNum, normalizeTimestampMs, priceNum, saneTs } from "./sanitize.ts";
 import { stripMultiplier } from "./symbol.ts";
 import {
   BINANCE_INTERVALS,
@@ -100,7 +100,7 @@ function kline(t: unknown, o: unknown, h: unknown, l: unknown, c: unknown, baseV
   const ts = num(t);
   const [O, H, L, C] = [priceNum(o), priceNum(h), priceNum(l), priceNum(c)];
   if (ts === null || O === null || H === null || L === null || C === null) return null;
-  const tms = ts < 1e12 ? ts * 1000 : ts;
+  const tms = normalizeTimestampMs(ts);
   if (!saneTs(tms) || H < Math.max(O, C, L) || L > Math.min(O, C)) return null;
   return { timestamp: tms, open: O * m, high: H * m, low: L * m, close: C * m, vol: nonNeg(baseVol) / m, amount: nonNeg(usd) };
 }
@@ -110,7 +110,7 @@ function trade(id: string, p: unknown, baseQty: unknown, side: 1 | 2, t: unknown
   const q = pos(baseQty);
   const ts0 = num(t);
   if (price === null || q === null || ts0 === null) return null;
-  const ts = ts0 < 1e12 ? Math.round(ts0 * 1000) : ts0;
+  const ts = normalizeTimestampMs(ts0);
   if (!saneTs(ts)) return null;
   return { id, price: price * m, vol: q / m, side, openFlag: 3, timestampMs: ts };
 }

@@ -290,6 +290,7 @@ function paintChart(
     const vp = computeViewport(n, visibleBars, rightOffset, candlePlotWidth(plotW, visibleBars, reserve));
     canvas.dataset.formationReserve = reserve ? String(FORMATION_FUTURE_BARS) : "0";
     canvas.dataset.plotRight = String(vp.plotRight);
+    canvas.dataset.priceH = priceH.toFixed(2);
     canvas.dataset.slotWidth = vp.slotW.toFixed(3);
     canvas.dataset.bodyWidth = String(vp.bodyW);
     canvas.dataset.minBody = String(smoothActive ? MIN_BODY_SMOOTH : MIN_BODY_RAW);
@@ -444,7 +445,8 @@ function paintChart(
       let hgt = Math.abs(yC - yO);
       if (hgt < minBody) {
         // Centered on the open/close midpoint so a single-trade bucket prints as a readable bar.
-        top = (yO + yC) / 2 - minBody / 2;
+        // The live candle keeps its close edge on the price line and grows toward its open instead.
+        top = i === n - 1 && yO !== yC ? (yC < yO ? yC : yC - minBody) : (yO + yC) / 2 - minBody / 2;
         hgt = minBody;
       }
       ctx.fillStyle = col;
@@ -452,15 +454,20 @@ function paintChart(
       ctx.globalAlpha = 1;
     }
     canvas.dataset.lastBarX = rightOffset === 0 ? candleX(vp, n - 1).toFixed(2) : "-1";
+    // The live candle's tip (display close) and the price line share one y: buildDisplayCandles
+    // closes the rightmost candle at the raw close in both Smooth modes.
+    canvas.dataset.tipY = y(display[n - 1].c).toFixed(2);
 
     // 5b) Formation overlay, right after the candles: tinted channel, rails, pivot anchors and the
     //     dashed breakout projection with its estimate label. Clipped to the price pane.
     paintFormation(ctx, inp, { fOn, fBase, vp, y, plotW, priceH, dpr, pal, font });
 
-    // 6) Last price line + tag (always the live price, even when panned)
+    // 6) Last price line + tag (always the live price, even when panned), colored like the live candle
     const last = candles[n - 1];
-    const lastCol = last.c >= last.o ? pal.gain : pal.loss;
+    const tip = display[n - 1];
+    const lastCol = tip.c >= tip.o ? pal.gain : pal.loss;
     const lyRaw = y(last.c);
+    canvas.dataset.priceY = lyRaw.toFixed(2);
     if (lyRaw >= 0 && lyRaw <= priceH) {
       const ly = crisp(lyRaw, dpr);
       ctx.strokeStyle = lastCol;
@@ -685,7 +692,7 @@ export function MicroChart({
   formatPrice?: (p: number) => string;
   /** Background price watermark (setting lives in the drawer's cog). */
   bgPrice?: boolean;
-  /** Smooth candles on 10S/1S (setting lives in the drawer's cog). */
+  /** Smooth candles on 10S/1S (setting lives in the drawer's cog). 1M and "TF" are exchange OHLC and stay raw. */
   smooth?: boolean;
   /** Draw liquidation bars over the volume bars (setting lives in the drawer's cog). */
   liqOverlay?: boolean;
@@ -713,8 +720,8 @@ export function MicroChart({
     "1S": { bars: DEFAULT_BARS, anchorT: null },
     TF: { bars: DEFAULT_BARS, anchorT: null },
   });
-  // Smoothing targets the fast trade-built charts. 1M candles are exchange OHLC and stay raw.
-  const smoothActive = smooth && timeframe !== "1M";
+  // Smoothing targets the fast trade-built charts. 1M and bias-timeframe candles are exchange OHLC and stay raw.
+  const smoothActive = smooth && (timeframe === "10S" || timeframe === "1S");
   // Liquidations summed per candle bucket, using the same floor as this timeframe's candles.
   const liqByBucket = useMemo(
     () => (liqOverlay && liquidations?.length ? bucketLiquidations(liquidations, bucketMsFor(timeframe, tfIntervalMs)) : null),
@@ -742,7 +749,7 @@ export function MicroChart({
   const candles1mRef = useRef<readonly Candle[]>(timeframe === "1M" ? candles : EMPTY);
   const candles10sRef = useRef<readonly Candle[]>(timeframe === "10S" ? candles : EMPTY);
   const candles1sRef = useRef<readonly Candle[]>(timeframe === "1S" ? candles : EMPTY);
-  // The bias-timeframe series is owned by the drawer's cache and patched in place on every tick.
+  // The bias-timeframe series is owned by the drawer's cache; the live feed mutates it in place on every tick.
   const candlesTfRef = useRef<readonly Candle[]>(timeframe === "TF" ? candles : EMPTY);
   const formationRef = useRef<Formation | null>(formation);
   const livePriceRef = useRef<number | null>(livePrice ?? null);
@@ -821,9 +828,14 @@ export function MicroChart({
       // A bad frame must not kill the render loop; the next tick redraws from scratch.
       if (process.env.NODE_ENV !== "production") console.warn("[MicroChart] draw failed", e);
     }
-    // Instrumentation for latency checks: which frame, what close, when.
+    // Instrumentation for latency / live-candle checks: which frame, the live candle, when.
     canvas.dataset.frame = String(++frameSeqRef.current);
     canvas.dataset.lastClose = n ? String(candles[n - 1].c) : "";
+    canvas.dataset.lastOpen = n ? String(candles[n - 1].o) : "";
+    canvas.dataset.lastHigh = n ? String(candles[n - 1].h) : "";
+    canvas.dataset.lastLow = n ? String(candles[n - 1].l) : "";
+    canvas.dataset.lastT = n ? String(candles[n - 1].t) : "";
+    canvas.dataset.prevClose = n > 1 ? String(candles[n - 2].c) : "";
     canvas.dataset.drawnAt = performance.now().toFixed(1);
   }, []);
 

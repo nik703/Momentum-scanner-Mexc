@@ -9,7 +9,7 @@ import { LeaderboardAlertEngine } from "../lib/alerts.ts";
 import { nextPingSlot, volumeGain } from "../lib/audio.ts";
 import { applyVolSort, nextVolSort } from "../lib/volSort.ts";
 import { LiqRollup } from "../lib/liquidations.ts";
-import { safeJsonParse } from "../lib/sanitize.ts";
+import { normalizeTimestampMs, safeJsonParse } from "../lib/sanitize.ts";
 import {
   parseBitgetLiquidation,
   parseDydxLiquidation,
@@ -35,12 +35,15 @@ import {
 import { calculateBiasScore, classifyRegime, type BiasDeal, type BiasResult } from "../lib/biasScore.ts";
 import { biasSegments } from "../components/DirectionalBiasBar.tsx";
 import {
-  applyTradeToMin1,
+  applyPriceTick,
+  bucketAt,
+  bucketStart,
   buildDisplayCandles,
+  gridPhase,
   mergeMin1,
   parseDealPush,
-  touchMin1Price,
   parseKlinePush,
+  reconcileKline,
   SEC1_KEEP,
   SEC1_MS,
   SEC10_KEEP,
@@ -379,7 +382,7 @@ check("push.deal -> 1-second OHLCV buckets with turnover and flat padding", () =
   assert.ok(Math.abs(s[0].a - (100 * 10 + 102 * 5 + 99 * 5) * 0.0001) < 1e-9);
   assert.equal(s[1].v, 0);
   assert.equal(s[1].c, 99);
-  assert.equal(s[3].o, 101);
+  assert.deepEqual([s[3].o, s[3].h, s[3].l, s[3].c], [99, 101, 99, 101], "a new bucket opens at the previous close");
   b.advance(base + 400_000);
   assert.equal(b.series.length, 180); // retains last 180s (3 minutes)
 });
@@ -400,9 +403,9 @@ check("10S buckets: trades across several 10-second boundaries -> exact OHLCV", 
   assert.deepEqual(s.map((c) => c.t - t0), [0, 10_000, 20_000, 30_000]);
   assert.deepEqual([s[0].o, s[0].h, s[0].l, s[0].c, s[0].v], [70.0, 70.4, 69.9, 69.9, 17]);
   assert.ok(Math.abs(s[0].a - (70 * 10 + 70.4 * 5 + 69.9 * 2) * 0.1) < 1e-9);
-  assert.deepEqual([s[1].o, s[1].c, s[1].v], [70.1, 70.1, 3]);
+  assert.deepEqual([s[1].o, s[1].h, s[1].l, s[1].c, s[1].v], [69.9, 70.1, 69.9, 70.1, 3], "opens at the previous close");
   assert.deepEqual([s[2].o, s[2].h, s[2].l, s[2].c, s[2].v], [70.1, 70.1, 70.1, 70.1, 0], "quiet bucket = flat at prior close");
-  assert.deepEqual([s[3].o, s[3].h, s[3].l, s[3].c, s[3].v], [70.6, 70.6, 70.2, 70.2, 5]);
+  assert.deepEqual([s[3].o, s[3].h, s[3].l, s[3].c, s[3].v], [70.1, 70.6, 70.1, 70.2, 5]);
   // the same trades bucketed at 1S land on 1-second boundaries
   const one = new TradeCandleBuilder(SEC1_MS, SEC1_KEEP, 0.1);
   for (const tr of trades) one.addTrade(tr);
@@ -450,6 +453,20 @@ check("Smooth: gap-free anchoring removes open-to-previous-close jumps", () => {
   // time / volume / turnover untouched; raw mode is an exact copy
   assert.deepEqual(sm.map((c) => [c.t, c.v, c.a]), raw.map((c) => [c.t, c.v, c.a]));
   assert.deepEqual(buildDisplayCandles(raw, false), raw);
+});
+
+check("Smooth ON and OFF: the rightmost (live) candle closes at the raw live close; closed candles stay Heikin-Ashi", () => {
+  const raw = [
+    { t: 0, o: 100, h: 101, l: 99.5, c: 100.8, v: 3, a: 1 },
+    { t: 1, o: 100.8, h: 101.6, l: 100.7, c: 101.5, v: 2, a: 1 },
+  ];
+  for (const smooth of [true, false]) {
+    const d = buildDisplayCandles(raw, smooth);
+    assert.equal(d[1].c, 101.5, `smooth ${smooth}: tip = live close`);
+    assert.ok(d[1].h >= Math.max(d[1].o, d[1].c) && d[1].l <= Math.min(d[1].o, d[1].c));
+  }
+  assert.notEqual((100.8 + 101.6 + 100.7 + 101.5) / 4, 101.5); // the Heikin-Ashi close it replaces
+  assert.ok(Math.abs(buildDisplayCandles(raw, true)[0].c - (100 + 101 + 99.5 + 100.8) / 4) < 1e-12);
 });
 
 check("Smooth: identical-price ticks / empty / garbage stay finite (no NaN)", () => {
@@ -890,22 +907,81 @@ check("push.deal shapes: array, {deals:[...]}, {deal:{...}}, ts / seconds / ms-i
   const tInT = parseDealPush([{ p: 5, v: 3, T, side: "sell" }]);
   assert.deepEqual([tInT[0].t, tInT[0].T], [T, 2]);
 });
-check("applyTradeToMin1 moves the forming 1M candle (c/h/l/v/a) and opens the next minute; touchMin1Price moves close only", () => {
+check("normalizeTimestampMs: 10-digit seconds and 13-digit ms share one bucket; push.deal cts accepted, batches sorted oldest first", () => {
+  const sec = 1_795_296_368; // REST kline / push.kline time (seconds)
+  assert.equal(normalizeTimestampMs(sec), 1_795_296_368_000);
+  assert.equal(normalizeTimestampMs(1_795_296_368_642), 1_795_296_368_642);
+  assert.equal(normalizeTimestampMs(1_795_296_368.5), 1_795_296_368_500);
+  assert.equal(bucketStart(normalizeTimestampMs(sec), 60_000), bucketStart(1_795_296_368_642, 60_000));
+  const T = Date.now();
+  const d = parseDealPush([{ p: 2, v: 1, T: 1, cts: T + 5 }, { p: 1, v: 1, T: 2, t: T }]);
+  assert.deepEqual(d.map((x) => [x.p, x.t]), [[1, T], [2, T + 5]]);
+});
+check("applyPriceTick (1M / bias TF): same bucket moves c/h/l/v/a, the next bucket opens at the previous close, late ticks ignored, weekly grid kept", () => {
   const m = Math.floor(Date.now() / 60_000) * 60_000;
-  const s: { t: number; o: number; h: number; l: number; c: number; v: number; a: number }[] = [{ t: m, o: 100, h: 101, l: 99, c: 100, v: 10, a: 0.1 }];
-  assert.ok(applyTradeToMin1(s, { p: 102, v: 5, T: 1, O: 3, t: m + 1_000 }, 0.0001));
+  const tk = (price: number, ts: number, vol = 0, turnover = 0, newest = true) => ({ price, vol, turnover, ts, newest });
+  const s: Candle[] = [{ t: m, o: 100, h: 101, l: 99, c: 100, v: 10, a: 0.1 }];
+  assert.ok(applyPriceTick(s, 60_000, 60, tk(102, m + 1_000, 5, 102 * 5 * 0.0001)));
   assert.deepEqual([s[0].c, s[0].h, s[0].l, s[0].v], [102, 102, 99, 15]);
   assert.ok(Math.abs(s[0].a - (0.1 + 102 * 5 * 0.0001)) < 1e-12);
-  assert.ok(applyTradeToMin1(s, { p: 98, v: 1, T: 2, O: 3, t: m + 60_500 }, null));
-  assert.deepEqual([s.length, s[1].o, s[1].l, s[1].c], [2, 102, 98, 98]);
-  assert.equal(applyTradeToMin1(s, { p: 1, v: 1, T: 1, O: 3, t: m - 120_000 }, null), false); // late: kline owns it
-  const empty: typeof s = [];
-  assert.ok(applyTradeToMin1(empty, { p: 5, v: 2, T: 1, O: 3, t: m + 30_000 }, null)); // live-only: first trade starts the series
+  // an older fill widens the range and adds volume but never moves the close
+  assert.ok(applyPriceTick(s, 60_000, 60, tk(98.5, m + 900, 1, 0, false)));
+  assert.deepEqual([s[0].c, s[0].l, s[0].v], [102, 98.5, 16]);
+  // a ticker price in the next minute opens it at the previous close (no volume)
+  assert.ok(applyPriceTick(s, 60_000, 60, tk(98, m + 60_500)));
+  assert.deepEqual([s.length, s[1].t, s[1].o, s[1].h, s[1].l, s[1].c, s[1].v], [2, m + 60_000, 102, 102, 98, 98, 0]);
+  assert.equal(applyPriceTick(s, 60_000, 60, tk(1, m - 120_000, 1)), false, "late: closed candles belong to REST / push.kline");
+  assert.equal(applyPriceTick(s, 60_000, 60, tk(98, m + 61_000)), false, "no-op");
+  const empty: Candle[] = [];
+  assert.ok(applyPriceTick(empty, 60_000, 60, tk(5, m + 30_000, 2))); // live-only: the first fill starts the series
   assert.deepEqual([empty.length, empty[0].t, empty[0].o, empty[0].c], [1, m, 5, 5]);
-  assert.ok(applyTradeToMin1(empty, { p: 6, v: 1, T: 1, O: 3, t: m + 10 * 60_000 }, null)); // quiet coin: skipped minutes
+  assert.ok(applyPriceTick(empty, 60_000, 60, tk(6, m + 10 * 60_000, 1))); // quiet coin: slot-indexed, no padding
   assert.deepEqual([empty.length, empty[1].o, empty[1].c], [2, 5, 6]);
-  assert.ok(touchMin1Price(s, 97, m + 61_000));
-  assert.deepEqual([s[1].c, s[1].l, s[1].v], [97, 97, 1]);
+  // 1w: MEXC Week1 candles open Monday 00:00 UTC, 4 days off the epoch grid; the grid is read from the series
+  const DAY = 86_400_000;
+  const W = 7 * DAY;
+  const mon = Date.UTC(2026, 10, 30); // Monday 2026-11-30
+  assert.equal(gridPhase(mon, W), 4 * DAY);
+  assert.equal(bucketAt(mon + 3 * DAY, W, 4 * DAY), mon);
+  const wk: Candle[] = [{ t: mon, o: 10, h: 11, l: 9, c: 10.5, v: 1, a: 1 }];
+  assert.ok(applyPriceTick(wk, W, 120, tk(10.7, mon + 6 * DAY + 3_600_000))); // Sunday: same week
+  assert.deepEqual([wk.length, wk[0].c], [1, 10.7]);
+  assert.ok(applyPriceTick(wk, W, 120, tk(10.9, mon + W + 60_000))); // next Monday 00:01: new week
+  assert.deepEqual([wk.length, wk[1].t, wk[1].o, wk[1].c], [2, mon + W, 10.7, 10.9]);
+});
+check("push.kline reconciles the forming minute: a stale kline keeps the fresher close, volume never shrinks, closed minutes take the final numbers", () => {
+  const m = Math.floor(Date.now() / 60_000) * 60_000;
+  const s: Candle[] = [
+    { t: m - 60_000, o: 99, h: 100, l: 98, c: 100, v: 5, a: 1 },
+    { t: m, o: 100, h: 101, l: 99.5, c: 100.8, v: 7, a: 2 },
+  ];
+  assert.ok(reconcileKline(s, { t: m, o: 100.2, h: 101.4, l: 99.2, c: 100.1, v: 9, a: 2.5 }, false));
+  assert.deepEqual([s[1].o, s[1].h, s[1].l, s[1].c, s[1].v, s[1].a], [100, 101.4, 99.2, 100.8, 9, 2.5]);
+  reconcileKline(s, { t: m, o: 100.2, h: 101, l: 99.5, c: 100.5, v: 6, a: 1 }, false);
+  assert.deepEqual([s[1].v, s[1].a, s[1].c], [9, 2.5, 100.8]);
+  assert.ok(reconcileKline(s, { t: m, o: 100.2, h: 101.4, l: 99.2, c: 101.1, v: 10, a: 3 }, true)); // fresher: its close is live
+  assert.equal(s[1].c, 101.1);
+  assert.ok(reconcileKline(s, { t: m - 60_000, o: 99.1, h: 100.2, l: 98.5, c: 99.9, v: 6, a: 1.2 }, false));
+  assert.deepEqual([s[0].o, s[0].h, s[0].l, s[0].c, s[0].v], [99, 100.2, 98.5, 99.9, 6]);
+  assert.ok(reconcileKline(s, { t: m + 60_000, o: 101.3, h: 101.5, l: 101.2, c: 101.4, v: 1, a: 0.1 }, true));
+  assert.deepEqual([s.length, s[2].o, s[2].l, s[2].c], [3, 101.1, 101.1, 101.4]);
+});
+check("10S/1S: a late fill (padding ahead of the exchange clock) lands in its own bucket and re-anchors the quiet tail; older fills never move a close", () => {
+  const b = new TradeCandleBuilder(SEC1_MS, SEC1_KEEP, null);
+  const t0 = 1_795_350_000_000;
+  b.addTrade({ p: 50, v: 1, T: 1, O: 3, t: t0 + 200 });
+  b.advance(t0 + 3_500); // buckets 1..3 padded flat at 50
+  assert.equal(b.series.length, 4);
+  b.addTrade({ p: 51, v: 2, T: 1, O: 3, t: t0 + 1_400 }); // delayed in flight, still the newest fill
+  const s = b.series;
+  assert.deepEqual([s[1].o, s[1].h, s[1].l, s[1].c, s[1].v], [50, 51, 50, 51, 2]);
+  assert.deepEqual([s[2].o, s[2].c, s[3].o, s[3].c, s[3].v], [51, 51, 51, 51, 0], "the rightmost candle closes at the latest price");
+  b.addTrade({ p: 49, v: 1, T: 2, O: 3, t: t0 + 1_100 }); // older: widens its bucket only
+  assert.deepEqual([s[1].l, s[1].c, s[1].v, s[3].c], [49, 51, 3, 51]);
+  assert.ok(b.touchPrice(52, t0 + 3_800)); // ticker price in the newest bucket
+  assert.deepEqual([s[3].o, s[3].h, s[3].c], [51, 52, 52]);
+  assert.ok(b.touchPrice(50.5, t0 + 3_100)); // older ticker frame: low widened, close kept
+  assert.deepEqual([s[3].l, s[3].c], [50.5, 52]);
 });
 check("ContractFeed: one push.deal mutates 1M, 10S and 1S and fires onTick BEFORE the 250ms snapshot; push.ticker moves all three", () => {
   const now = Date.now();
@@ -933,6 +1009,48 @@ check("ContractFeed: one push.deal mutates 1M, 10S and 1S and fires onTick BEFOR
   assert.deepEqual([w.min1.at(-1)!.c, w.sec10.at(-1)!.c, w.sec1.at(-1)!.c, w.price], [60_050, 60_050, 60_050, 60_050]);
   f.onMessage({ channel: "push.deal", symbol: "ETH_USDT", data: [{ p: 1, v: 1, T: 1, t: now }] });
   assert.equal(ticks, 2, "other symbols ignored");
+  off();
+});
+check("ContractFeed: one live price for every buffer; stale push.kline keeps the fresher close; ticker rolls 1M; attached bias series moves in the same tick", () => {
+  const now = Date.now();
+  const m = Math.floor(now / 60_000) * 60_000;
+  const feed = new ContractFeed("BTC_USDT");
+  const f = feed as unknown as { applyDetail: (d: unknown) => void; onMessage: (msg: unknown) => void };
+  f.applyDetail({
+    symbol: "BTC_USDT", source: "MEXC", volumeUnit: "contracts", baseCoin: "BTC", contractSize: 0.0001, priceScale: 1,
+    ticker: { lastPrice: 60_000, fairPrice: 60_000, indexPrice: 60_000, fundingRate: 0, amount24: 1, volume24: 1, riseFallRate: 0, high24Price: 60_000, lower24Price: 60_000, holdVol: 0, timestamp: now - 5_000 },
+    klines: [{ timestamp: m, open: 60_000, high: 60_010, low: 59_990, close: 60_000, vol: 10, amount: 60 }],
+    trades: [], generatedAt: now,
+  });
+  const Q = 15 * 60_000;
+  const tf: Candle[] = [{ t: Math.floor(now / Q) * Q, o: 59_900, h: 60_100, l: 59_800, c: 60_000, v: 100, a: 600 }];
+  const detach = feed.attachSeries(tf, Q);
+  let ticks = 0;
+  const off = feed.onTick(() => ticks++);
+  f.onMessage({ channel: "push.deal", symbol: "BTC_USDT", data: [{ p: 60_200, v: 3, T: 1, O: 1, t: now }], ts: now + 5 });
+  assert.equal(ticks, 1);
+  assert.deepEqual([tf[0].c, tf[0].h, tf[0].v], [60_200, 60_200, 103], "bias series: same synchronous tick");
+  // a kline sent before that deal (older frame ts) reconciles high/low/volume but keeps the close
+  f.onMessage({ channel: "push.kline", symbol: "BTC_USDT", data: { t: m / 1000, o: 60_000, c: 60_150, h: 60_250, l: 59_950, a: 100, q: 50 }, ts: now - 1 });
+  const v = feed.live();
+  assert.deepEqual([v.min1.at(-1)!.c, v.min1.at(-1)!.h, v.min1.at(-1)!.v, v.price], [60_200, 60_250, 50, 60_200]);
+  // a fresher kline moves the close everywhere
+  f.onMessage({ channel: "push.kline", symbol: "BTC_USDT", data: { t: m / 1000, o: 60_000, c: 60_180, h: 60_250, l: 59_950, a: 101, q: 51 }, ts: now + 50 });
+  const w = feed.live();
+  assert.deepEqual([w.min1.at(-1)!.c, w.sec10.at(-1)!.c, w.sec1.at(-1)!.c, tf.at(-1)!.c, w.price], [60_180, 60_180, 60_180, 60_180, 60_180]);
+  assert.ok(feed.serverNow() > Date.now(), "exchange clock learned from frame ts");
+  // a ticker in the next minute (no trade) opens the next 1M candle at the previous close
+  f.onMessage({ channel: "push.ticker", symbol: "BTC_USDT", data: { lastPrice: 60_190, timestamp: m + 60_100 } }); // > every earlier ts, even near a minute boundary
+  const x = feed.live();
+  const c1 = x.min1.at(-1)!;
+  assert.deepEqual([x.min1.length, c1.t, c1.o, c1.h, c1.l, c1.c, c1.v, x.price], [2, m + 60_000, 60_180, 60_190, 60_180, 60_190, 0, 60_190]);
+  assert.deepEqual([x.sec10.at(-1)!.c, x.sec1.at(-1)!.c, tf.at(-1)!.c], [60_190, 60_190, 60_190]);
+  // an older ticker frame never rolls the price back
+  f.onMessage({ channel: "push.ticker", symbol: "BTC_USDT", data: { lastPrice: 59_000, timestamp: now - 10_000 } });
+  assert.deepEqual([feed.live().price, c1.c, x.sec1.at(-1)!.c], [60_190, 60_190, 60_190]);
+  detach();
+  f.onMessage({ channel: "push.deal", symbol: "BTC_USDT", data: [{ p: 60_300, v: 1, T: 1, O: 1, t: m + 60_200 }] });
+  assert.deepEqual([tf.at(-1)!.c, feed.live().price], [60_190, 60_300], "detached series no longer moves");
   off();
 });
 check("leaderboard rows: clamp 20..50, default 25, junk -> fallback", () => {

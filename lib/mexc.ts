@@ -8,7 +8,7 @@ import type {
   UniverseItem,
 } from "./types.ts";
 import { fetchJsonBounded, UpstreamError, UPSTREAM_TIMEOUT_MS } from "./server/upstream.ts";
-import { MAX_QTY, priceNum, saneTs } from "./sanitize.ts";
+import { MAX_QTY, normalizeTimestampMs, priceNum, saneTs } from "./sanitize.ts";
 import { isContractSymbol } from "./symbol.ts";
 import { MEXC_INTERVALS, sourceLimit, toTimeframe, type BiasTimeframe } from "./timeframes.ts";
 
@@ -159,7 +159,7 @@ export async function buildBootstrap(): Promise<BootstrapPayload> {
       amount24: tk.amount24,
       volume24: Number.isFinite(tk.volume24) ? tk.volume24 : 0,
       k: {
-        t: k.time.slice(from, len).map((s) => s * 1000),
+        t: k.time.slice(from, len).map(normalizeTimestampMs),
         o: k.open.slice(from, len),
         c: k.close.slice(from, len),
         a: k.amount.slice(from, len),
@@ -227,6 +227,12 @@ interface RawDeal {
   i?: string | number;
 }
 
+/** Ticker time in ms (seconds are scaled); the local clock when missing or absurd. */
+function tickerTs(v: unknown): number {
+  const ts = normalizeTimestampMs(num(v, Number.NaN));
+  return saneTs(ts) ? ts : Date.now();
+}
+
 /** Normalizes /deals (newest first, max 100) to oldest-first ContractTrade[]; malformed rows are dropped. */
 export function normalizeDeals(raw: unknown): ContractTrade[] {
   if (!Array.isArray(raw)) return [];
@@ -235,7 +241,7 @@ export function normalizeDeals(raw: unknown): ContractTrade[] {
     if (!d || typeof d !== "object") continue;
     const price = priceNum(d.p);
     const vol = num(d.v, Number.NaN);
-    const ts = num(d.t, Number.NaN);
+    const ts = normalizeTimestampMs(num(d.t, Number.NaN));
     if (price === null || !(vol >= 0) || vol > MAX_QTY || !saneTs(ts)) continue;
     const id = (typeof d.i === "string" && d.i.length <= 64) || typeof d.i === "number" ? String(d.i) : null;
     out.push({
@@ -266,8 +272,12 @@ function parseMexcKlines(k: RawKlineFull, cap: number): ContractKline[] {
   for (let i = Math.max(0, len - cap); i < len; i++) {
     const row = [k.time[i], k.open[i], k.high[i], k.low[i], k.close[i], k.vol[i], k.amount[i]];
     if (!row.every((x) => typeof x === "number" && Number.isFinite(x)) || !(k.open[i] > 0) || !(k.close[i] > 0)) continue;
+    // MEXC REST kline times are 10-digit seconds. A far-future bar would become the "live" candle
+    // and every real tick after it would be discarded as late.
+    const timestamp = normalizeTimestampMs(k.time[i]);
+    if (!saneTs(timestamp)) continue;
     klines.push({
-      timestamp: k.time[i] * 1000,
+      timestamp,
       open: k.open[i],
       high: k.high[i],
       low: k.low[i],
@@ -323,7 +333,7 @@ export async function fetchContractDetail(symbol: string, timeoutMs = UPSTREAM_T
     high24Price: num(t.high24Price),
     lower24Price: num(t.lower24Price),
     holdVol: num(t.holdVol),
-    timestamp: num(t.timestamp, Date.now()),
+    timestamp: tickerTs(t.timestamp),
   };
 
   const klines = parseMexcKlines(klineR.value, 60);

@@ -38,6 +38,17 @@ export function saneTs(ts: number, now = Date.now()): boolean {
   return Number.isFinite(ts) && ts >= MIN_TS_MS && ts <= now + MAX_FUTURE_SKEW_MS;
 }
 
+/**
+ * Exchange time -> epoch milliseconds. Venues mix units: MEXC REST klines and push.kline `t` are
+ * 10-digit seconds, push.deal `t` / `cts` and tickers are 13-digit milliseconds. Anything below
+ * 1e12 (a millisecond value before Sept 2001) is seconds and is scaled (fractional seconds rounded
+ * to the millisecond). Apply it at ingestion, before bucketing: Math.floor(tsMs / intervalMs) * intervalMs.
+ * Non-finite input passes through and fails saneTs().
+ */
+export function normalizeTimestampMs(rawTs: number): number {
+  return rawTs < 1_000_000_000_000 ? Math.round(rawTs * 1000) : rawTs;
+}
+
 /** Keys that could reach Object.prototype through a careless merge. Stripped from every parsed frame. */
 export const UNSAFE_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 
