@@ -32,23 +32,12 @@ interface Props {
   focused: boolean;
 }
 
-function Filters(
-  p: Pick<Props, "minVolume" | "onMinVolume" | "query" | "onQuery" | "onOpenContract" | "focused">,
-) {
+function VolumeFilter(p: Pick<Props, "minVolume" | "onMinVolume">) {
   return (
-    <>
-      <div className="flex items-center gap-1.5">
-        <span className="text-[10px] font-medium uppercase tracking-wider text-fg-3">24h Vol</span>
-        <SegmentedControl label="Minimum 24h volume" value={p.minVolume} onChange={p.onMinVolume} options={MIN_VOL_OPTS} mono />
-      </div>
-      <ContractLookup
-        query={p.query}
-        onQuery={p.onQuery}
-        onOpenContract={p.onOpenContract}
-        focused={p.focused}
-        className="min-w-[8rem] flex-1 lg:w-52 lg:flex-none"
-      />
-    </>
+    <div className="flex items-center gap-1.5">
+      <span className="text-[10px] font-medium uppercase tracking-wider text-fg-3">24h Vol</span>
+      <SegmentedControl label="Minimum 24h volume" value={p.minVolume} onChange={p.onMinVolume} options={MIN_VOL_OPTS} mono />
+    </div>
   );
 }
 
@@ -83,8 +72,18 @@ export function TerminalHeader(p: Props) {
         </div>
 
         <div className="hidden items-center gap-3 lg:flex">
-          <Filters {...p} />
+          <VolumeFilter {...p} />
         </div>
+
+        {/* One lookup at every width: it fills the gap between the timeframe and the cog. */}
+        <ContractLookup
+          query={p.query}
+          onQuery={p.onQuery}
+          onOpenContract={p.onOpenContract}
+          focused={p.focused}
+          menuAlign="right"
+          className="min-w-0 flex-1 lg:w-52 lg:flex-none"
+        />
 
         <div className="ml-auto flex shrink-0 items-center">
           {/* Theme, alert volume, leaderboard rows and the drawer's data sources live in the cog; live filters stay in the bar. */}
@@ -114,9 +113,9 @@ export function TerminalHeader(p: Props) {
         </div>
       </header>
 
-      {/* Below lg the filters move to a secondary toolbar so the top bar stays 44px tall. */}
+      {/* Below lg the volume filter moves to a secondary toolbar so the top bar stays 44px tall. */}
       <div className="flex flex-wrap items-center gap-2 border-b border-line bg-panel px-2 py-1.5 sm:px-3 lg:hidden">
-        <Filters {...p} />
+        <VolumeFilter {...p} />
       </div>
     </>
   );

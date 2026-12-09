@@ -17,6 +17,7 @@ export function ContractLookup({
   onOpenContract,
   focused,
   className,
+  menuAlign = "left",
 }: {
   query: string;
   onQuery: (q: string) => void;
@@ -24,6 +25,8 @@ export function ContractLookup({
   /** Drawer open: search only the in-memory list and never fetch /api/symbols. */
   focused: boolean;
   className?: string;
+  /** Edge the (min 16rem) results list hangs from; "right" keeps it on screen near the right edge. */
+  menuAlign?: "left" | "right";
 }) {
   const uni = useContractUniverse();
   const listId = useId();
@@ -114,7 +117,10 @@ export function ContractLookup({
           id={listId}
           role="listbox"
           aria-label="Matching contracts"
-          className="absolute left-0 right-0 top-full z-50 mt-1 min-w-[16rem] border border-line bg-panel"
+          className={cx(
+            "absolute top-full z-50 mt-1 min-w-[16rem] border border-line bg-panel",
+            menuAlign === "right" ? "right-0 w-full" : "left-0 right-0",
+          )}
         >
           {results.length === 0 ? (
             <li className="px-2 py-2 text-[11px] text-fg-3">
