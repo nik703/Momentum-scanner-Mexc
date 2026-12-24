@@ -3,6 +3,7 @@
 import { memo, useEffect, useState } from "react";
 import { useContractUniverse } from "@/hooks/useContractUniverse";
 import { mexcSocket } from "@/lib/mexcSocket";
+import { cx } from "./ui/primitives";
 
 /** Longest the overlay may cover the app, however many steps are still pending. */
 const TIMEOUT_MS = 6000;
@@ -11,10 +12,10 @@ const HOLD_MS = 200;
 const FADE_MS = 300;
 
 interface Props {
-  /** The MEXC socket has opened at least once. */
-  socketOpen: boolean;
   /** GET /api/scanner has hydrated the boards. */
   marketLoaded: boolean;
+  /** A coin is open: center the bar in what the desktop drawer leaves visible. */
+  drawerOpen: boolean;
 }
 
 /**
@@ -22,11 +23,15 @@ interface Props {
  * input only ever goes from pending to done, so the bar never moves backwards. It leaves when all
  * steps are done, or after TIMEOUT_MS, and then unmounts itself for good.
  *
+ * It covers the boards and status bar only. The header bars (z-25, z-30) and the coin drawer (z-40)
+ * stack above it, so settings and coin lookup work while loading.
+ *
  * Render it as a sibling of the app container: an ancestor with transform, filter or overflow would
  * confine the backdrop blur. The blur is static; only opacity (and the bar's transform) animate.
  */
-export const StartupOverlay = memo(function StartupOverlay({ socketOpen, marketLoaded }: Props) {
+export const StartupOverlay = memo(function StartupOverlay({ marketLoaded, drawerOpen }: Props) {
   const [phase, setPhase] = useState<"loading" | "fading" | "done">("loading");
+  const [socketOpen, setSocketOpen] = useState(false);
   const [subscribed, setSubscribed] = useState(false);
   // A failed symbol list counts as finished: search retries it on focus.
   const { status: symbols } = useContractUniverse();
@@ -42,11 +47,20 @@ export const StartupOverlay = memo(function StartupOverlay({ socketOpen, marketL
   const percent = Math.round((finished / steps.length) * 100);
   const label = steps.find((s) => !s.done)?.label ?? "Ready";
 
-  // MEXC's confirmation of sub.tickers, not the first price: a quiet market can take 5s+ to push one.
+  // Read from the socket itself: the scanner store pauses while a coin is open.
+  useEffect(() => {
+    if (socketOpen) return;
+    return mexcSocket.onStatus((s) => {
+      if (s === "open") setSocketOpen(true);
+    });
+  }, [socketOpen]);
+
+  // MEXC's confirmation of a subscription (market-wide, or the open coin's), not the first price:
+  // a quiet market can take 5s+ to push one.
   useEffect(() => {
     if (subscribed) return;
     return mexcSocket.addListener((m) => {
-      if (m.channel === "rs.sub.tickers" || m.channel === "push.tickers") setSubscribed(true);
+      if (m.channel.startsWith("rs.sub.") || m.channel.startsWith("push.")) setSubscribed(true);
     });
   }, [subscribed]);
 
@@ -69,7 +83,7 @@ export const StartupOverlay = memo(function StartupOverlay({ socketOpen, marketL
     <div
       data-testid="startup-overlay"
       data-phase={phase}
-      className="fixed inset-0 z-[100] flex items-center justify-center px-6"
+      className={cx("fixed inset-0 z-[22] flex items-center justify-center px-6", drawerOpen && "sm:pr-[544px]")}
       style={{
         backgroundColor: "rgba(10, 12, 16, 0.45)",
         WebkitBackdropFilter: "blur(8px)",

@@ -1,5 +1,6 @@
 import { computeTf, liveDeltaTurnover, rollCandles, type SymbolState } from "./calculator.ts";
 import { MAX_PRICE, priceNum } from "./sanitize.ts";
+import type { SavedBoards } from "./resume.ts";
 import type { BootstrapPayload, BootstrapSource, BootstrapSymbol, ScannerRow, WsStatus } from "./types.ts";
 
 const finiteArr = (a: unknown): a is number[] => Array.isArray(a) && a.every((x) => typeof x === "number" && Number.isFinite(x));
@@ -24,6 +25,10 @@ export interface ScannerSnapshot {
   /** Time of the flush that produced this snapshot (drives NEW-tag expiry). */
   flushedAt: number;
   error: string | null;
+  /** Rows restored from an earlier visit, from this time; null once this visit's data has landed. */
+  staleSince: number | null;
+  /** This visit started from restored rows (stays true). */
+  resumed: boolean;
 }
 
 export interface WsTicker {
@@ -56,7 +61,10 @@ export class ScannerStore {
     baselineSource: "MEXC",
     flushedAt: 0,
     error: null,
+    staleSince: null,
+    resumed: false,
   };
+  private saved: SavedBoards | null = null;
   private meta = {
     status: "CONNECTING" as WsStatus,
     lastTickAt: null as number | null,
@@ -101,6 +109,20 @@ export class ScannerStore {
 
   get isPaused() {
     return this.paused;
+  }
+
+  /** Shows an earlier visit's rows, marked stale, until the first bootstrap replaces them. */
+  restore(b: SavedBoards) {
+    if (this.meta.bootstrapAt !== null) return;
+    this.saved = b;
+    this.dirty = true;
+    this.flush(true);
+  }
+
+  /** The boards to save for a later visit; null while there is nothing newer than the last save. */
+  exportBoards(): SavedBoards | null {
+    const s = this.snapshot;
+    return s.bootstrapAt === null || s.staleSince !== null || !s.rows.length ? null : { at: s.flushedAt, rows: s.rows };
   }
 
   /** Hydrate (first call) or reconcile (subsequent calls) from /api/scanner. */
@@ -152,11 +174,12 @@ export class ScannerStore {
       next.set(s.symbol, st);
     }
     this.syms = next;
+    const first = this.meta.bootstrapAt === null;
     this.meta.bootstrapAt = p.generatedAt;
     this.meta.source = p.source ?? "MEXC";
     this.meta.error = null;
     this.dirty = true;
-    this.flush();
+    this.flush(first); // the first load shows behind an open drawer too; later ones wait for resume()
   }
 
   applyTickers(ticks: WsTicker[]) {
@@ -213,8 +236,8 @@ export class ScannerStore {
     return this.syms.size > 0;
   }
 
-  private flush() {
-    if (this.paused) return;
+  private flush(force = false) {
+    if (this.paused && !force) return;
     const now = Date.now();
     for (const st of this.syms.values()) {
       if (rollCandles(st, now)) this.dirty = true;
@@ -253,15 +276,18 @@ export class ScannerStore {
       nextPrev.set(st.symbol, row);
     }
     this.prevRows = nextPrev;
+    const stale = this.meta.bootstrapAt === null ? this.saved : null;
     this.snapshot = {
-      rows,
+      rows: stale?.rows ?? rows,
       status: this.meta.status,
-      tracked: rows.length,
+      tracked: stale?.rows.length ?? rows.length,
       lastTickAt: this.meta.lastTickAt,
-      bootstrapAt: this.meta.bootstrapAt,
+      bootstrapAt: this.meta.bootstrapAt ?? stale?.at ?? null,
       baselineSource: this.meta.source,
       flushedAt: now,
       error: this.meta.error,
+      staleSince: stale?.at ?? null,
+      resumed: this.saved !== null,
     };
     for (const l of this.listeners) l();
   }

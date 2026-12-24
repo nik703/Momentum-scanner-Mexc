@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { mexcSocket } from "@/lib/mexcSocket";
+import { loadBoards, onLeave, RESUME_ATTR, saveBoards } from "@/lib/resume";
 import type { SocketStatus } from "@/lib/reconnectingSocket";
 import { ScannerStore, type WsTicker } from "@/lib/store";
 import type { BootstrapPayload, WsStatus } from "@/lib/types";
@@ -66,7 +67,8 @@ export interface ScannerState {
  *
  * `focusSymbol` (the drawer's contract) switches the app into Single-Coin Focus Mode:
  *  - the multiplexer swaps sub.tickers for that contract's sub.ticker/kline/deal
- *  - the 60s /api/scanner interval is cleared, in-flight syncs are aborted, and no visibility,
+ *  - the 60s /api/scanner interval is cleared, in-flight syncs are aborted (except the first load,
+ *    which finishes in the background so the boards are ready on close), and no visibility,
  *    online or reconnect sync runs
  *  - the store is paused (no 250ms flush, no leaderboard re-sort or re-render)
  * Leaving focus resubscribes sub.tickers, runs one catch-up sync if the last one is older than 45s,
@@ -124,15 +126,12 @@ export function useScanner(focusSymbol: string | null): ScannerState {
     function stopPolling() {
       if (poll) clearInterval(poll);
       poll = null;
+      if (!hydrated) return; // the first load carries on behind the drawer
       inflight?.abort(); // a sync started before focus must not land on the paused boards
       inflight = null;
     }
 
     async function hydrate() {
-      if (focusedRef.current) {
-        retry = setTimeout(hydrate, 1000); // opened a coin before the first load; wait for close
-        return;
-      }
       const ctrl = new AbortController();
       inflight = ctrl;
       try {
@@ -160,6 +159,13 @@ export function useScanner(focusSymbol: string | null): ScannerState {
     }
 
     ctl.current = { reconcile, startPolling, stopPolling };
+    const saved = loadBoards();
+    if (saved) store.restore(saved);
+    else document.documentElement.removeAttribute(RESUME_ATTR);
+    const offLeave = onLeave(() => {
+      const b = store.exportBoards();
+      if (b) saveBoards(b);
+    });
     store.start();
     void hydrate();
     document.addEventListener("visibilitychange", onVisible);
@@ -170,6 +176,8 @@ export function useScanner(focusSymbol: string | null): ScannerState {
       ctl.current = null;
       if (retry) clearTimeout(retry);
       stopPolling();
+      inflight?.abort();
+      offLeave();
       offMsg();
       offStatus();
       offConnected();
@@ -195,6 +203,7 @@ export function useScanner(focusSymbol: string | null): ScannerState {
     }
     store.resume();
     if (wasFocused && c) {
+      if (lastFetchAt.current === 0) return; // first load still running; it starts the polling itself
       const stale = Date.now() - lastFetchAt.current > RESUME_STALE_MS;
       if (stale) {
         // Flag the catch-up for the alert engine. setState runs in callbacks, not the effect body.

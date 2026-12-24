@@ -44,7 +44,7 @@ function VolumeFilter(p: Pick<Props, "minVolume" | "onMinVolume">) {
 export function TerminalHeader(p: Props) {
   return (
     <>
-      <header className="sticky top-0 z-20 flex h-[44px] sm:z-50 items-center gap-2 border-b border-line bg-panel px-2 sm:gap-3 sm:px-3">
+      <header className="sticky top-0 z-30 flex h-[44px] sm:z-50 items-center gap-2 border-b border-line bg-panel px-2 sm:gap-3 sm:px-3">
         <div className="flex shrink-0 items-center gap-2">
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden className="text-gain">
             <path d="M2 11.5l3.5-3.5 2.5 2.5L14 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" />
@@ -113,8 +113,9 @@ export function TerminalHeader(p: Props) {
         </div>
       </header>
 
-      {/* Below lg the volume filter moves to a secondary toolbar so the top bar stays 44px tall. */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-line bg-panel px-2 py-1.5 sm:px-3 lg:hidden">
+      {/* Below lg the volume filter moves to a secondary toolbar so the top bar stays 44px tall.
+          Both bars stack above the startup overlay (z-[22]), so they work while the boards load. */}
+      <div className="relative z-[25] flex flex-wrap items-center gap-2 border-b border-line bg-panel px-2 py-1.5 sm:px-3 lg:hidden">
         <VolumeFilter {...p} />
       </div>
     </>

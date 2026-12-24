@@ -49,7 +49,8 @@ Browser ──GET /api/scanner (CDN: s-maxage=12, swr=24)──► Vercel fn ─
 | `lib/audio.ts` | Web Audio chime: 880Hz then 1320Hz sine, 180ms exponential envelope. |
 | `components/TerminalHeader.tsx` | Sticky 44px control bar: timeframe, volume filter, rows, search, theme, ping. |
 | `components/LeaderboardTable.tsx` | 36px rows, sticky headers, magnitude bars on the move cell, Top 10 alert line. |
-| `components/StartupOverlay.tsx` | Frosted cover on first load. Its bar counts four real startup steps: MEXC socket open, `/api/scanner` loaded, ticker subscription confirmed, symbol list loaded. Fades out when all are done, or after 6s regardless. |
+| `components/StartupOverlay.tsx` | Frosted cover on first load. Its bar counts four real startup steps: MEXC socket open, `/api/scanner` loaded, ticker subscription confirmed, symbol list loaded. Fades out when all are done, or after 6s regardless. The header bars and coin drawer stack above it and stay usable. |
+| `lib/resume.ts` | Session resume. The boards (and the open coin, per tab) are saved when the tab is hidden. A reload or discarded tab within 12h shows them dimmed, marked `UPDATING · PRICES FROM …`, instead of the overlay, until the first sync lands. |
 | `components/StatusBar.tsx` | Live status bar: socket state, tracked count, last tick, last sync. |
 
 ## Metrics
@@ -78,7 +79,7 @@ Opening a contract switches the app to that one coin. `useScanner` sets the mode
 
 While a coin is open:
 
-- **`/api/scanner` is never called.** The 60s interval is cleared, any sync already in flight is aborted, and the visibility, online and reconnect syncs are skipped.
+- **`/api/scanner` is not called**, except that a first load still in progress finishes in the background. The 60s interval is cleared, any sync already in flight is aborted, and the visibility, online and reconnect syncs are skipped.
 - **The leaderboards are frozen.** The store's 250ms flush stops, and the board inputs (rows, timeframe, filter, search, row count) are held, so nothing re-sorts or re-renders. The boards show a `Paused` badge and the status bar shows `FOCUS … · SCANNER PAUSED`.
 - **Only these requests and streams run:**
   - one `GET /api/contract/{symbol}`;

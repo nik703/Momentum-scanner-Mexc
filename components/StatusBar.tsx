@@ -9,6 +9,7 @@ export function StatusBar({
   tracked,
   lastTickAt,
   syncedAt,
+  staleSince = null,
   audioLocked,
   focusSymbol,
   baselineSource = "MEXC",
@@ -17,6 +18,8 @@ export function StatusBar({
   tracked: number;
   lastTickAt: number | null;
   syncedAt: number | null;
+  /** Boards are an earlier visit's, from this time, until the first sync lands. */
+  staleSince?: number | null;
   audioLocked: boolean;
   /** Single-coin focus mode: market-wide stream and scanner sync are paused. */
   focusSymbol: string | null;
@@ -34,6 +37,11 @@ export function StatusBar({
         <span aria-hidden className={cx("h-1.5 w-1.5", ok ? "bg-gain" : "blink bg-alert")} />
         <span className={cx("font-semibold", ok ? "text-gain" : "text-alert")}>{status}</span>
       </span>
+      {staleSince !== null && (
+        <span className="text-alert" data-testid="stale-boards">
+          UPDATING · PRICES FROM {fmtClock(staleSince).slice(0, 5)}
+        </span>
+      )}
       <span>
         TRACKED <span className="text-fg">{tracked}</span>
       </span>

@@ -8,6 +8,7 @@ import type { ContractSeed } from "@/lib/contractFeed";
 import { useLeaderboardAlerts } from "@/hooks/useLeaderboardAlerts";
 import { usePersistentState } from "@/hooks/usePersistentState";
 import { playLeaderboardPing, unlockAudio } from "@/lib/audio";
+import { loadCoin, onLeave, saveCoin } from "@/lib/resume";
 import { TIMEFRAMES, type ScannerRow, type Timeframe } from "@/lib/types";
 import { ContractDrawer } from "./ContractDrawer";
 import { LeaderboardTable, type BoardRow } from "./LeaderboardTable";
@@ -19,7 +20,7 @@ import {
   type MinVolume,
   type Theme,
 } from "./TerminalHeader";
-import { Badge } from "./ui/primitives";
+import { Badge, cx } from "./ui/primitives";
 
 const THEMES = ["dark", "light"] as const satisfies readonly Theme[];
 // One-time: carry an explicit old "Ping: OFF" over to a muted volume. Runs at module load, before
@@ -69,14 +70,24 @@ export function Scanner() {
   // Single-Coin Focus Mode while the drawer is open: see useScanner.
   const { snap, resyncing } = useScanner(inspect);
 
+  // Back on a discarded or reloaded tab: reopen the coin that was open in it.
+  useEffect(() => {
+    if (!snap.resumed) return;
+    const coin = loadCoin();
+    if (coin) queueMicrotask(() => setInspect((cur) => cur ?? coin));
+  }, [snap.resumed]);
+  useEffect(() => onLeave(() => saveCoin(inspect)), [inspect]);
+
   // Freeze every leaderboard input while focused, so the hidden or stale boards never re-sort or
   // re-render (search typing, filter clicks and store snapshots included). React's "adjust state
   // during render" pattern: no effects, no refs.
-  type BoardInputs = { rows: typeof snap.rows; tf: Timeframe; minVol: MinVolume; query: string; limit: number };
+  type BoardInputs = { rows: typeof snap.rows; tf: Timeframe; minVol: MinVolume; query: string; limit: number; stale: boolean; syncedAt: number | null };
   const [frozen, setFrozen] = useState<BoardInputs | null>(null);
-  if (inspect && !frozen) setFrozen({ rows: snap.rows, tf, minVol, query, limit });
+  const current: BoardInputs = { rows: snap.rows, tf, minVol, query, limit, stale: snap.staleSince !== null, syncedAt: snap.bootstrapAt };
+  // The one snapshot published while focused is the first load finishing: let it in.
+  if (inspect && frozen?.syncedAt !== snap.bootstrapAt) setFrozen(current);
   if (!inspect && frozen) setFrozen(null);
-  const board: BoardInputs = frozen ?? { rows: snap.rows, tf, minVol, query, limit };
+  const board: BoardInputs = frozen ?? current;
 
   // Lookup list: fetched once, after the first scanner bootstrap, never while focused.
   const hydrated = snap.bootstrapAt !== null;
@@ -180,7 +191,7 @@ export function Scanner() {
     live: snap.status === "CONNECTED",
     volume,
     isDrawerOpen: Boolean(inspect),
-    resyncing,
+    resyncing: resyncing || board.stale, // restored ranks seed silently
     lastTickAt: snap.lastTickAt,
   });
 
@@ -219,14 +230,14 @@ export function Scanner() {
           focused={inspect !== null}
         />
 
-        {snap.error && loading && (
+        {snap.error && (loading || board.stale) && (
           <div role="alert" className="flex items-center gap-2 border-b border-line bg-loss-tint px-3 py-1.5 text-[12px] text-loss">
             <Badge tone="loss">Error</Badge>
             {snap.error}. Retrying automatically.
           </div>
         )}
 
-        <main className="grid flex-1 grid-cols-1 content-start gap-2 p-2 sm:p-3 lg:grid-cols-2">
+        <main className={cx("grid flex-1 grid-cols-1 content-start gap-2 p-2 sm:p-3 lg:grid-cols-2", board.stale && "opacity-50")}>
           <LeaderboardTable
             title="Top Gainers"
             side="gain"
@@ -261,15 +272,16 @@ export function Scanner() {
           tracked={snap.tracked}
           lastTickAt={snap.lastTickAt}
           syncedAt={snap.bootstrapAt}
+          staleSince={snap.staleSince}
           baselineSource={snap.baselineSource}
           audioLocked={volume > 0 && !audioReady}
         />
 
         {/* Keyed by symbol: switching contracts tears down one feed (sending unsubs) and starts the next. */}
-        {inspect && <ContractDrawer key={inspect} symbol={inspect} seed={seedFor(inspect, frozen?.rows ?? snap.rows)} onClose={closeDrawer} onOpenContract={openContract} />}
+        {inspect && <ContractDrawer key={inspect} symbol={inspect} seed={board.stale ? null : seedFor(inspect, frozen?.rows ?? snap.rows)} onClose={closeDrawer} onOpenContract={openContract} />}
       </div>
       {/* Sibling of the container, so its backdrop blur covers the whole viewport. */}
-      <StartupOverlay socketOpen={snap.status !== "CONNECTING"} marketLoaded={!loading} />
+      {!snap.resumed && <StartupOverlay marketLoaded={!loading} drawerOpen={inspect !== null} />}
     </>
   );
 }

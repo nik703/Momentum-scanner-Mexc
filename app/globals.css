@@ -148,3 +148,6 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .drawer-enter { animation: none; }
 }
+
+/* Resuming a session (attribute set before first paint): the loading overlay never shows. */
+[data-resume] [data-testid="startup-overlay"] { display: none; }
