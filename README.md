@@ -49,6 +49,7 @@ Browser ──GET /api/scanner (CDN: s-maxage=12, swr=24)──► Vercel fn ─
 | `lib/audio.ts` | Web Audio chime: 880Hz then 1320Hz sine, 180ms exponential envelope. |
 | `components/TerminalHeader.tsx` | Sticky 44px control bar: timeframe, volume filter, rows, search, theme, ping. |
 | `components/LeaderboardTable.tsx` | 36px rows, sticky headers, magnitude bars on the move cell, Top 10 alert line. |
+| `components/StartupOverlay.tsx` | Frosted cover on first load. Its bar counts four real startup steps: MEXC socket open, `/api/scanner` loaded, ticker subscription confirmed, symbol list loaded. Fades out when all are done, or after 6s regardless. |
 | `components/StatusBar.tsx` | Live status bar: socket state, tracked count, last tick, last sync. |
 
 ## Metrics

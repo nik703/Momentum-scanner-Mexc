@@ -11,6 +11,7 @@ import { playLeaderboardPing, unlockAudio } from "@/lib/audio";
 import { TIMEFRAMES, type ScannerRow, type Timeframe } from "@/lib/types";
 import { ContractDrawer } from "./ContractDrawer";
 import { LeaderboardTable, type BoardRow } from "./LeaderboardTable";
+import { StartupOverlay } from "./StartupOverlay";
 import { StatusBar } from "./StatusBar";
 import {
   MIN_VOLUMES,
@@ -202,70 +203,74 @@ export function Scanner() {
   const loading = snap.bootstrapAt === null;
 
   return (
-    <div className="flex min-h-screen flex-col" data-leaderboard-muted={inspect ? "true" : "false"}>
-      <TerminalHeader
-        timeframe={tf}
-        onTimeframe={setTf}
-        minVolume={minVol}
-        onMinVolume={setMinVol}
-        query={query}
-        onQuery={setQuery}
-        theme={theme}
-        onTheme={setTheme}
-        onTestPing={onTestPing}
-        onOpenContract={openContract}
-        focused={inspect !== null}
-      />
-
-      {snap.error && loading && (
-        <div role="alert" className="flex items-center gap-2 border-b border-line bg-loss-tint px-3 py-1.5 text-[12px] text-loss">
-          <Badge tone="loss">Error</Badge>
-          {snap.error}. Retrying automatically.
-        </div>
-      )}
-
-      <main className="grid flex-1 grid-cols-1 content-start gap-2 p-2 sm:p-3 lg:grid-cols-2">
-        <LeaderboardTable
-          title="Top Gainers"
-          side="gain"
-          rows={view.gainers}
-          timeframe={board.tf}
-          newBadges={alerts.gainersNew}
-          now={snap.flushedAt}
-          totalRanked={ranked.gainers.length}
-          paused={inspect !== null}
-          loading={loading}
-          selectedSymbol={inspect}
-          onSelectContract={setInspect}
+    <>
+      <div className="flex min-h-screen flex-col" data-leaderboard-muted={inspect ? "true" : "false"}>
+        <TerminalHeader
+          timeframe={tf}
+          onTimeframe={setTf}
+          minVolume={minVol}
+          onMinVolume={setMinVol}
+          query={query}
+          onQuery={setQuery}
+          theme={theme}
+          onTheme={setTheme}
+          onTestPing={onTestPing}
+          onOpenContract={openContract}
+          focused={inspect !== null}
         />
-        <LeaderboardTable
-          title="Top Losers"
-          side="loss"
-          rows={view.losers}
-          timeframe={board.tf}
-          newBadges={alerts.losersNew}
-          now={snap.flushedAt}
-          totalRanked={ranked.losers.length}
-          paused={inspect !== null}
-          loading={loading}
-          selectedSymbol={inspect}
-          onSelectContract={setInspect}
+
+        {snap.error && loading && (
+          <div role="alert" className="flex items-center gap-2 border-b border-line bg-loss-tint px-3 py-1.5 text-[12px] text-loss">
+            <Badge tone="loss">Error</Badge>
+            {snap.error}. Retrying automatically.
+          </div>
+        )}
+
+        <main className="grid flex-1 grid-cols-1 content-start gap-2 p-2 sm:p-3 lg:grid-cols-2">
+          <LeaderboardTable
+            title="Top Gainers"
+            side="gain"
+            rows={view.gainers}
+            timeframe={board.tf}
+            newBadges={alerts.gainersNew}
+            now={snap.flushedAt}
+            totalRanked={ranked.gainers.length}
+            paused={inspect !== null}
+            loading={loading}
+            selectedSymbol={inspect}
+            onSelectContract={setInspect}
+          />
+          <LeaderboardTable
+            title="Top Losers"
+            side="loss"
+            rows={view.losers}
+            timeframe={board.tf}
+            newBadges={alerts.losersNew}
+            now={snap.flushedAt}
+            totalRanked={ranked.losers.length}
+            paused={inspect !== null}
+            loading={loading}
+            selectedSymbol={inspect}
+            onSelectContract={setInspect}
+          />
+        </main>
+
+        <StatusBar
+          focusSymbol={inspect}
+          status={snap.status}
+          tracked={snap.tracked}
+          lastTickAt={snap.lastTickAt}
+          syncedAt={snap.bootstrapAt}
+          baselineSource={snap.baselineSource}
+          audioLocked={volume > 0 && !audioReady}
         />
-      </main>
 
-      <StatusBar
-        focusSymbol={inspect}
-        status={snap.status}
-        tracked={snap.tracked}
-        lastTickAt={snap.lastTickAt}
-        syncedAt={snap.bootstrapAt}
-        baselineSource={snap.baselineSource}
-        audioLocked={volume > 0 && !audioReady}
-      />
-
-      {/* Keyed by symbol: switching contracts tears down one feed (sending unsubs) and starts the next. */}
-      {inspect && <ContractDrawer key={inspect} symbol={inspect} seed={seedFor(inspect, frozen?.rows ?? snap.rows)} onClose={closeDrawer} onOpenContract={openContract} />}
-    </div>
+        {/* Keyed by symbol: switching contracts tears down one feed (sending unsubs) and starts the next. */}
+        {inspect && <ContractDrawer key={inspect} symbol={inspect} seed={seedFor(inspect, frozen?.rows ?? snap.rows)} onClose={closeDrawer} onOpenContract={openContract} />}
+      </div>
+      {/* Sibling of the container, so its backdrop blur covers the whole viewport. */}
+      <StartupOverlay socketOpen={snap.status !== "CONNECTING"} marketLoaded={!loading} />
+    </>
   );
 }
 
