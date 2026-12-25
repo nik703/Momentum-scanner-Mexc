@@ -73,13 +73,14 @@ export function LiquidationsPanel({ snap, onOpenSources }: { snap: LiquidationSn
         </button>
       </header>
 
+      {/* Trailing-15m totals: long liquidations red, short liquidations green. */}
       <div className="grid grid-cols-2 border-b border-line">
-        <div className="border-r border-line px-2 py-1.5 sm:px-3">
-          <div className="text-[9.5px] font-medium uppercase tracking-wider text-fg-3">15M Long Liqs</div>
+        <div className="border-r border-line px-2 py-1.5 sm:px-3" title="Long liquidations, last 15 minutes">
+          <span className="sr-only">Long liquidations, last 15 minutes</span>
           <div className="num text-[14px] font-semibold text-loss">{fmtUsd(w.longUsd)}</div>
         </div>
-        <div className="px-2 py-1.5 text-right sm:px-3">
-          <div className="text-[9.5px] font-medium uppercase tracking-wider text-fg-3">15M Short Liqs</div>
+        <div className="px-2 py-1.5 text-right sm:px-3" title="Short liquidations, last 15 minutes">
+          <span className="sr-only">Short liquidations, last 15 minutes</span>
           <div className="num text-[14px] font-semibold text-gain">{fmtUsd(w.shortUsd)}</div>
         </div>
       </div>

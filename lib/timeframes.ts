@@ -29,7 +29,16 @@ export const TF_MS: Record<BiasTimeframe, number> = {
   "1w": 10_080 * MIN,
 };
 
-/** Short timeframes keep the 15-minute orderflow model; longer ones score their own trailing 15 candles. */
+/**
+ * Every timeframe the drawer offers, in button order. 10s and 1s have no exchange candles: they are
+ * built from trades by the live feed.
+ */
+export const CHART_TIMEFRAMES = ["1w", "1d", "12h", "4h", "1h", "30m", "15m", "5m", "3m", "1m", "10s", "1s"] as const;
+export type ChartTf = BiasTimeframe | "10s" | "1s";
+export const CHART_TF_MS: Record<ChartTf, number> = { ...TF_MS, "10s": 10_000, "1s": 1_000 };
+export const isSubMinute = (tf: ChartTf): tf is "10s" | "1s" => tf === "10s" || tf === "1s";
+
+/** Timeframes up to 15m go stale quickly, so their candles are cached for less time. */
 export const isShortTimeframe = (tf: BiasTimeframe): boolean => TF_MS[tf] <= TF_MS["15m"];
 
 /** Candles returned per timeframe. */
@@ -156,7 +165,7 @@ export function candleProgress(t: number, tf: BiasTimeframe, now: number): numbe
 }
 
 /** Short uppercase label, e.g. "15M", "4H", "1W". */
-export const tfLabel = (tf: BiasTimeframe): string => tf.toUpperCase();
+export const tfLabel = (tf: ChartTf): string => tf.toUpperCase();
 
 /**
  * The only accepted query is a single allowlisted `tf` (1m 3m 5m 15m 30m 1h 4h 12h 1d 1w).

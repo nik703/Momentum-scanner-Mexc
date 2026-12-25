@@ -23,6 +23,7 @@ export function SegmentedControl<T extends string>({
   onChange,
   mono = false,
   compact = false,
+  dense = false,
 }: {
   label: string;
   value: T;
@@ -31,6 +32,8 @@ export function SegmentedControl<T extends string>({
   mono?: boolean;
   /** 24px tall (chart toolbars) instead of 28px. */
   compact?: boolean;
+  /** Many short options: full width and 32px tall on phones, tight 24px segments from sm up. */
+  dense?: boolean;
 }) {
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
   const idx = Math.max(0, options.findIndex((o) => o.value === value));
@@ -51,8 +54,8 @@ export function SegmentedControl<T extends string>({
       aria-label={label}
       onKeyDown={onKeyDown}
       className={cx(
-        "inline-flex shrink-0 items-stretch overflow-hidden rounded-[3px] border border-line",
-        compact ? "h-6" : "h-7",
+        "items-stretch overflow-hidden rounded-[3px] border border-line",
+        dense ? "flex h-8 w-full sm:inline-flex sm:h-6 sm:w-auto" : cx("inline-flex shrink-0", compact ? "h-6" : "h-7"),
       )}
     >
       {options.map((o, i) => {
@@ -70,8 +73,9 @@ export function SegmentedControl<T extends string>({
             title={o.hint}
             onClick={() => onChange(o.value)}
             className={cx(
-              "px-2 font-medium transition-colors [&+&]:border-l [&+&]:border-line",
-              compact ? "text-[11px]" : "text-[11.5px]",
+              dense ? "min-w-0 flex-auto px-0.5 sm:px-[5px]" : "px-2",
+              "font-medium transition-colors [&+&]:border-l [&+&]:border-line",
+              compact || dense ? "text-[11px]" : "text-[11.5px]",
               mono && "num",
               active ? "bg-row-hover text-fg" : "text-fg-2 hover:text-fg",
             )}

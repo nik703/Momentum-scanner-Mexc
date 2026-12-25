@@ -2,7 +2,7 @@
 
 import { CVD_MAX, LIQ_MAX, PRICE_MAX, SCORE_MAX, type BiasRegime, type BiasResult } from "@/lib/biasScore";
 import { fmtUsd } from "@/lib/format";
-import { BIAS_TIMEFRAMES, isBiasTimeframe, isShortTimeframe, tfLabel, type BiasTimeframe } from "@/lib/timeframes";
+import { isSubMinute, tfLabel } from "@/lib/timeframes";
 import { cx } from "./ui/primitives";
 
 const TICKS = [-50, -25, 0, 25, 50] as const;
@@ -19,8 +19,8 @@ const FACTOR_BG: Record<Factor, { pos: string; neg: string }> = {
 
 const FACTOR_LABEL: Record<Factor, string> = { cvd: "CVD", price: "VWAP", liq: "LIQ" };
 const FACTOR_TITLE: Record<Factor, string> = {
-  cvd: "Taker CVD × open-interest intent × volume pace (±20)",
-  price: "ATR-normalized move, 15m VWAP position and range CLV (±15)",
+  cvd: "Net taker flow × volume pace (±20)",
+  price: "ATR-normalized move, VWAP position and range CLV (±15)",
   liq: "Liquidity-scaled cross-exchange liquidation imbalance (±15)",
 };
 
@@ -72,56 +72,29 @@ export function biasSegments(cvd: number, price: number, liq: number): { pos: Se
 }
 
 /**
- * Compact 24px timeframe dropdown paired with the "FLOW BIAS" label. A native <select>: keyboard,
- * screen-reader and mobile pickers come for free.
- */
-function TimeframeSelect({ value, onChange }: { value: BiasTimeframe; onChange: (tf: BiasTimeframe) => void }) {
-  return (
-    <select
-      data-testid="bias-tf"
-      aria-label="Flow bias and formation timeframe"
-      title="Timeframe for the flow bias, the chart and formation detection"
-      value={value}
-      onChange={(e) => {
-        if (isBiasTimeframe(e.target.value)) onChange(e.target.value);
-      }}
-      className="h-6 shrink-0 cursor-pointer rounded-[2px] border border-line bg-panel px-1 font-mono text-[11px] font-semibold tabular-nums text-fg hover:border-line-strong focus-visible:outline-1 focus-visible:outline-ring"
-    >
-      {BIAS_TIMEFRAMES.map((tf) => (
-        <option key={tf} value={tf}>
-          {tfLabel(tf)}
-        </option>
-      ))}
-    </select>
-  );
-}
-
-/**
- * Flow bias gauge: a timeframe dropdown, regime badge, the net score, and a center-zero
- * tug-of-war track. Each factor's segment sits on its own side of 0, and a 2px needle marks the
- * exact net sum. 1m–15m score the 15-minute orderflow window; 30m and up score 15 candles of the
- * selected timeframe.
+ * Flow bias gauge: regime badge, the net score, and a center-zero tug-of-war track. Each factor's
+ * segment sits on its own side of 0, and a 2px needle marks the exact net sum. It scores the last
+ * 15 candles of the timeframe picked above the chart.
  */
 export function DirectionalBiasBar({
   bias,
   liqReady,
-  timeframe = "15m",
-  onTimeframeChange,
+  pending = false,
 }: {
   bias: BiasResult;
   liqReady: boolean;
-  timeframe?: BiasTimeframe;
-  onTimeframeChange?: (tf: BiasTimeframe) => void;
+  /** No candles for the timeframe yet: show a dash, not a neutral 0.0. */
+  pending?: boolean;
 }) {
   const { netScore, cvdScore, priceScore, liqScore, regime, breakdown: b } = bias;
-  const short = isShortTimeframe(bias.timeframe);
-  const win = short ? "15m" : `15×${tfLabel(bias.timeframe)}`;
+  const fromTrades = bias.timeframe === "1m" || isSubMinute(bias.timeframe);
+  const win = `15×${tfLabel(bias.timeframe)}`;
   const { pos, neg } = biasSegments(cvdScore, priceScore, liqScore);
   const tone = netScore > 0 ? "text-gain" : netScore < 0 ? "text-loss" : "text-fg-2";
   const needle = Math.max(SCORE_MIN, Math.min(SCORE_MAX, netScore));
   const title =
-    (short
-      ? `CVD ${signed(cvdScore)} (ratio ${b.cvdRatio.toFixed(2)}, pace ${b.pace.toFixed(2)}, ${b.dealsUsed} trades + ${b.backfilledCandles} backfilled min, 15m ${fmtUsd(b.total15mUsd)})\n`
+    (fromTrades
+      ? `CVD ${signed(cvdScore)} (ratio ${b.cvdRatio.toFixed(2)}, pace ${b.pace.toFixed(2)}, ${b.dealsUsed} trades + ${b.backfilledCandles} backfilled min, ${win} ${fmtUsd(b.total15mUsd)})\n`
       : `CVD ${signed(cvdScore)} (intrabar delta ratio ${b.cvdRatio.toFixed(2)}, pace ${b.pace.toFixed(2)}, ${b.backfilledCandles} candles, ${win} ${fmtUsd(b.total15mUsd)})\n`) +
     `VWAP ${signed(priceScore)} (${win} window; netZ ${b.netZ.toFixed(2)}, vwapZ ${b.vwapZ.toFixed(2)}, CLV ${b.clv.toFixed(2)})\n` +
     `LIQ ${signed(liqScore)} (floor ${fmtUsd(b.scaleFloor)}${b.liqDamped ? ", damped ×0.2 (reclaim/rejection)" : ""})`;
@@ -145,20 +118,18 @@ export function DirectionalBiasBar({
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="whitespace-nowrap text-[10px] font-medium uppercase tracking-wider text-fg-3">Flow Bias</span>
-          {onTimeframeChange ? (
-            <TimeframeSelect value={timeframe} onChange={onTimeframeChange} />
-          ) : (
-            <span className="num text-[11px] font-semibold text-fg">{tfLabel(timeframe)}</span>
-          )}
           <span
             data-testid="bias-regime"
-            className={cx("num truncate rounded-[2px] border px-1.5 text-[10px] font-semibold uppercase leading-[16px] tracking-wider", REGIME_TONE[regime])}
+            className={cx(
+              "num truncate rounded-[2px] border px-1.5 text-[10px] font-semibold uppercase leading-[16px] tracking-wider",
+              pending ? "border-line text-fg-3" : REGIME_TONE[regime],
+            )}
           >
-            {regime}
+            {pending ? "—" : regime}
           </span>
         </div>
-        <span className={cx("num shrink-0 text-[18px] font-bold leading-none tabular-nums", tone)} data-testid="bias-score">
-          {signed(netScore)}
+        <span className={cx("num shrink-0 text-[18px] font-bold leading-none tabular-nums", pending ? "text-fg-3" : tone)} data-testid="bias-score">
+          {pending ? "—" : signed(netScore)}
         </span>
       </div>
 
@@ -169,7 +140,7 @@ export function DirectionalBiasBar({
         aria-valuemin={SCORE_MIN}
         aria-valuemax={SCORE_MAX}
         aria-valuenow={netScore}
-        aria-valuetext={`${signed(netScore)} ${regime}; CVD ${signed(cvdScore)}, VWAP ${signed(priceScore)}, liquidations ${signed(liqScore)}`}
+        aria-valuetext={pending ? "No data yet" : `${signed(netScore)} ${regime}; CVD ${signed(cvdScore)}, VWAP ${signed(priceScore)}, liquidations ${signed(liqScore)}`}
         data-testid="bias-track"
         className="relative mx-[3px] h-[14px] border border-line bg-canvas"
       >

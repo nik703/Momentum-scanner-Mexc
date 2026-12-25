@@ -662,7 +662,6 @@ export function MicroChart({
   timeframe,
   height = 240,
   emptyLabel,
-  title,
   timeframeControl,
   livePrice,
   formatPrice = fmtPrice,
@@ -682,9 +681,7 @@ export function MicroChart({
   formation?: Formation | null;
   height?: number;
   emptyLabel: string;
-  /** Left side of the toolbar strip, e.g. "1-minute · last 60m". */
-  title?: ReactNode;
-  /** The 1M / 1S selector, rendered in the toolbar alongside the zoom controls. */
+  /** The timeframe buttons, rendered in the toolbar after the zoom controls. */
   timeframeControl?: ReactNode;
   /** Live last price for the background watermark (falls back to the newest close). */
   livePrice?: number | null;
@@ -1046,23 +1043,20 @@ export function MicroChart({
 
   return (
     <div className="min-w-0">
-      {/* Toolbar: title, zoom and timeframe only (display settings live in the drawer's cog). One line even at 375px. */}
-      <div className="mb-1 flex flex-nowrap items-center justify-between gap-x-2" data-testid="chart-toolbar">
-        <span className="min-w-0 truncate whitespace-nowrap text-[10px] font-medium uppercase tracking-wider text-fg-3">{title}</span>
-        <div className="flex shrink-0 items-center gap-1">
-          <div className="inline-flex items-stretch overflow-hidden rounded-[3px] border border-line" role="group" aria-label="Chart zoom">
-            <ToolButton label="Zoom out" testId="zoom-out" onClick={() => zoomBy(ZOOM_STEP)} disabled={visibleBars >= capacity}>
-              −
-            </ToolButton>
-            <ToolButton label="Zoom in" testId="zoom-in" onClick={() => zoomBy(1 / ZOOM_STEP)} disabled={visibleBars <= 10}>
-              +
-            </ToolButton>
-            <ToolButton label="Reset zoom to 100% and follow live" testId="zoom-reset" onClick={resetZoom} active={zoomPct !== 100}>
-              <span className="w-[4ch] text-center">{zoomPct}%</span>
-            </ToolButton>
-          </div>
-          {timeframeControl}
+      {/* Toolbar: zoom, then the timeframes. One line on desktop; on phones the timeframes get their own full-width line. */}
+      <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1.5" data-testid="chart-toolbar">
+        <div className="inline-flex shrink-0 items-stretch overflow-hidden rounded-[3px] border border-line" role="group" aria-label="Chart zoom">
+          <ToolButton label="Zoom out" testId="zoom-out" onClick={() => zoomBy(ZOOM_STEP)} disabled={visibleBars >= capacity}>
+            −
+          </ToolButton>
+          <ToolButton label="Zoom in" testId="zoom-in" onClick={() => zoomBy(1 / ZOOM_STEP)} disabled={visibleBars <= 10}>
+            +
+          </ToolButton>
+          <ToolButton label="Reset zoom to 100% and follow live" testId="zoom-reset" onClick={resetZoom} active={zoomPct !== 100}>
+            <span className="w-[4ch] text-center">{zoomPct}%</span>
+          </ToolButton>
         </div>
+        {timeframeControl}
       </div>
 
       <div className="num flex h-8 flex-wrap content-center items-center gap-x-2.5 overflow-hidden whitespace-nowrap text-[10.5px] leading-[14px] text-fg-3 sm:h-5 sm:flex-nowrap">

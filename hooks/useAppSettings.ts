@@ -3,7 +3,7 @@
 import { useCallback, useMemo } from "react";
 import { isSourceId, SOURCE_IDS, type SourceId } from "@/lib/liqSources";
 import { safeJsonParse } from "@/lib/sanitize";
-import { BIAS_TIMEFRAMES, DEFAULT_BIAS_TF, type BiasTimeframe } from "@/lib/timeframes";
+import { CHART_TIMEFRAMES, DEFAULT_BIAS_TF, type ChartTf } from "@/lib/timeframes";
 import { usePersistentRaw, usePersistentState } from "./usePersistentState";
 
 /**
@@ -138,10 +138,10 @@ export const useBgPriceSetting = () => useBoolSetting("mexc_chart_bg_price", tru
 export const CHART_FORMATIONS_KEY = "mexc_chart_formations";
 export const useChartFormationsSetting = () => useBoolSetting(CHART_FORMATIONS_KEY, true);
 
-/** Flow-bias / formation timeframe (drawer dropdown). Default 15m; junk storage falls back to it. */
+/** Drawer timeframe: chart, flow bias and formations (buttons above the chart). Default 15m; junk storage falls back to it. */
 export const BIAS_TF_KEY = "mexc_bias_timeframe";
-export function useBiasTimeframe(): [BiasTimeframe, (v: BiasTimeframe) => void] {
-  return usePersistentState<BiasTimeframe>(BIAS_TF_KEY, DEFAULT_BIAS_TF, BIAS_TIMEFRAMES);
+export function useChartTimeframe(): [ChartTf, (v: ChartTf) => void] {
+  return usePersistentState<ChartTf>(BIAS_TF_KEY, DEFAULT_BIAS_TF, CHART_TIMEFRAMES);
 }
 
 /* ------------------------------------------------------------------ */

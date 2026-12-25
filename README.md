@@ -135,7 +135,7 @@ Click any leaderboard row, or look up **any** active MEXC USDT-M contract from t
 | Live contract feed | `lib/contractFeed.ts` | `sub.kline` (Min1), `sub.deal` (`compress:false`) and `sub.ticker`. Sends `unsub.*` on symbol change or close. |
 | Chart | `components/MicroChart.tsx`, `lib/chartViewport.ts` | Plain `<canvas>` painted on the next animation frame after every live tick (see [Tick-to-canvas](#tick-to-canvas-latency)), backing store scaled by DPR, crosshair with OHLCV readout. **1M** = 60 live Min1 candles. **10S** = 10-second candles (up to 90, 15 minutes). **1S** = 1-second candles (up to 180, 3 minutes). Both come from the last 100 REST trades plus live `sub.deal` trades (`compress:false, reduce:false`), deduplicated by trade id. The **Smooth** toggle (`mexc_chart_smooth`, default on) applies to 10S and 1S. It anchors each candle to the previous close so there are no gaps, applies Heikin-Ashi smoothing, and draws bodies at least 3px tall. The live price line, axis tags and OHLCV readout always show the exact market fills, and the readout shows a `SMOOTH` tag while it is on. In both modes the rightmost (live) candle closes at the exact live price, so its tip meets the price line and the header price. Zoom shows 10 bars up to the buffer size (60 on 1M, 90 on 10S, 180 on 1S), default 36, using the wheel, pinch, `−`/`+`/`100%` buttons or the `+`/`-` keys. Drag, horizontal scroll or the arrow keys pan into history, and `Live ⇥` or `End` returns to live. In follow mode the newest bar stays in the rightmost slot, 8px from the price scale. While panned, the view stays on the same bars as new ones arrive. The price range and volume scale come from the visible bars only. The **BG Price** watermark (`mexc_chart_bg_price`, default on) is drawn on the canvas after the gridlines and before the volume, candles, price line and crosshair. |
 | Liquidations | `hooks/useCrossExchangeLiquidations.ts`, `lib/liqSources.ts`, `lib/liquidations.ts`, `lib/liquidationFeed.ts` | 8 public forced-liquidation feeds (see below). Rolling 15-minute window plus a session tape. |
-| Bias | `lib/biasScore.ts`, `components/DirectionalBiasBar.tsx` | A 4-factor orderflow model scored from −50 to +50, with a timeframe dropdown, a regime label and a tug-of-war gauge (see below). |
+| Bias | `lib/biasScore.ts`, `components/DirectionalBiasBar.tsx` | A 4-factor orderflow model scored from −50 to +50, that follows the chart timeframe, with a regime label and a tug-of-war gauge (see below). |
 | Formations | `lib/formations.ts`, `lib/timeframes.ts`, `lib/tfCandles.ts`, `hooks/useTfCandles.ts` | Wedge / triangle / channel detection on the bias timeframe, with a bias-weighted breakout estimate drawn on the chart (see below). |
 
 Where this deliberately differs from the original spec, following exchange documentation and live data:
@@ -151,7 +151,7 @@ Where this deliberately differs from the original spec, following exchange docum
 
 ## Flow bias
 
-`calculateBiasScore` is pure and deterministic. On **1m, 3m, 5m and 15m** it scores the trailing 15 minutes with three factors, each fed from data the drawer already streams (no extra requests):
+`calculateBiasScore` is pure and deterministic. It always scores the trailing **15 candles of the timeframe picked above the chart** with three factors. On **1m** (a 15-minute window) they are fed from data the drawer already streams:
 
 | Factor | Range | Inputs |
 | --- | --- | --- |
@@ -168,17 +168,17 @@ The net score is the sum of the rounded factors. The regime is the first rule th
 - When the 15m turnover is zero, VWAP is treated as equal to the current price. The `max(Σamount, 1)` floor would otherwise make VWAP 0 and score an untraded market +15 bullish.
 - A perfectly flat 15m range gives CLV = 0. The raw formula gives −1.
 
-On **30m, 1h, 4h, 12h, 1d and 1w** the same three factors score the trailing **15 candles of that timeframe** instead:
+On every other timeframe the same three factors use:
 
-| Factor | Range | Long-timeframe inputs |
+| Factor | Range | Inputs |
 | --- | --- | --- |
-| **CVD** | ±20 | Intrabar delta `Σ((c − o) / max(h − l, 1e-12) × turnover) / Σ turnover`, times volume pace (window turnover vs the average of up to 45 earlier candles, clamped 0.65–1.5). |
+| **CVD** | ±20 | **10s and 1s:** real trades inside the window, weighted by open/close intent as on 1m. **3m and up:** intrabar delta `Σ((c − o) / max(h − l, 1e-12) × turnover) / Σ turnover`, times volume pace (window turnover vs the average of up to 45 earlier candles, clamped 0.65–1.5). |
 | **VWAP** | ±15 | The same tanh blend, with ATR from up to 60 candles of the timeframe (×√15) and a 15-bar rolling VWAP. |
 | **LIQ** | ±15 | Liquidations from the session tape inside the 15-candle window, with the same floor and damping. |
 
 ## Bias timeframes and chart formations
 
-**Dropdown.** A 24px `<select>` next to **FLOW BIAS** picks `1m 3m 5m 15m 30m 1h 4h 12h 1d 1w` (`mexc_bias_timeframe`, default `15m`). It drives the flow bias, the first chart segment (`{TF} | 10S | 1S`) and formation detection.
+**Buttons.** One row above the chart, after the zoom controls (on phones, on its own full-width line): `1W 1D 12H 4H 1H 30M 15M 5M 3M 1M 10S 1S` (`mexc_bias_timeframe`, default `15m`). The choice drives the chart, the flow bias and formation detection together. 10S and 1S candles are built from trades, and formations are not detected on them. Until a timeframe has candles the bias shows `—`.
 
 **Candles per timeframe** (`GET /api/contract/{symbol}?tf=`). `tf` must be one of the ten values; any other query is still a `400`. No `tf` (or `tf=1m`) returns the drawer's normal detail payload. Otherwise the route returns `{symbol, tf, source, volumeUnit, klines}` with 60 candles, memoized per (symbol, tf) for 2s (≤ 15m) or 10s (≥ 30m) and CDN-cached for 5s / 30s.
 
@@ -192,7 +192,7 @@ On **30m, 1h, 4h, 12h, 1d and 1w** the same three factors score the trailing **1
 
 Folded candles are aligned to UTC multiples of the interval, and a partial oldest bucket is dropped. The fallback order and price guard are the same as for the drawer's history.
 
-**Client cache** (`lib/tfCandles.ts`). Keyed by (symbol, tf) and fresh for 30s (≤ 15m) or 120s (≥ 30m), so switching back and forth is instant and makes no duplicate requests; concurrent loads share one request. While a timeframe is selected it refreshes on its TTL, keeping the newer live tail. The selected series is attached to the drawer's live feed, which applies every deal, ticker and kline price to its newest candle in the same tick as the 1M/10S/1S buffers: close, high, low and fill volume, or a new candle opening at the previous close. The chart repaints it on the next frame. The bias for **1m–15m** reads the Min1 buffer the drawer already has (no extra request); the chart for 3m and up uses the fetched series.
+**Client cache** (`lib/tfCandles.ts`). Keyed by (symbol, tf) and fresh for 30s (≤ 15m) or 120s (≥ 30m), so switching back and forth is instant and makes no duplicate requests; concurrent loads share one request. While a timeframe is selected it refreshes on its TTL, keeping the newer live tail. The selected series is attached to the drawer's live feed, which applies every deal, ticker and kline price to its newest candle in the same tick as the 1M/10S/1S buffers: close, high, low and fill volume, or a new candle opening at the previous close. The chart repaints it on the next frame. The bias and chart for 3m and up use this series; 1m, 10s and 1s use the live feed's own buffers and need no request.
 
 **Formation detector** (`detectChartFormation(candles, bias, atr)`, pure, typically well under 0.1ms):
 
@@ -293,7 +293,7 @@ All toggles live in a top-right cog: a 28px button that opens a 256px panel. Cli
 | | Chart Formations (`mexc_chart_formations`, default on) |
 | | Liquidation Sources (shared with the main page) |
 
-The header keeps only the live filters (timeframe, 24h volume, search). The chart toolbar keeps only zoom and `{bias TF} | 10S | 1S`, which fits on one line at 375px.
+The header keeps only the live filters (timeframe, 24h volume, search). The chart toolbar keeps only zoom and the timeframe buttons.
 
 ### Alert volume
 

@@ -1,20 +1,20 @@
-import { isShortTimeframe, TF_MS, type BiasTimeframe } from "./timeframes.ts";
+import { CHART_TF_MS, isSubMinute, type ChartTf } from "./timeframes.ts";
 import type { Candle } from "./types.ts";
 
 /**
- * 15-minute directional flow bias: a deterministic 4-factor orderflow model.
+ * Directional flow bias over the trailing 15 candles of the chosen timeframe:
  *
- *   cvdScore   (-20..+20)  taker CVD weighted by open-interest intent, times 15m-vs-60m volume pace
- *   priceScore (-15..+15)  net move, position vs the 15m VWAP and range CLV, normalized by ATR
+ *   cvdScore   (-20..+20)  net taker flow times volume pace
+ *   priceScore (-15..+15)  net move, position vs the window VWAP and range CLV, normalized by ATR
  *   liqScore   (-15..+15)  cross-exchange liquidation imbalance, floored by 24h liquidity and
  *                          damped when price reclaims or rejects the liquidation VWAP
  *   netScore   (-50..+50)  sum of the three, plus a priority-ordered regime label
  *
- * Timeframes (`timeframe`, default "15m"): 1m / 3m / 5m / 15m all use the 15-minute model above on
- * the Min1 buffer. 30m and longer score the trailing 15 candles of that timeframe instead:
- *   cvdScore   intrabar close-location delta ((c - o) / range × turnover) times volume pace
- *   priceScore ATR-normalized move, 15-bar rolling VWAP position and CLV (same tanh blend)
- *   liqScore   liquidation pressure over the same 15-bar window (same floor and damping)
+ * Where the taker flow comes from (`timeframe`, default "1m"):
+ *   1m        real trades weighted by open-interest intent, with minutes before the first known
+ *             trade estimated from the Min1 candles
+ *   10s, 1s   real trades weighted by open-interest intent
+ *   3m … 1w   intrabar close-location delta ((c - o) / range × turnover)
  *
  * Pure: the same input always gives the same output (pass `now` for full determinism).
  */
@@ -62,15 +62,15 @@ export interface BiasInput {
   liqVwap15m: number;
   /** Evaluation time (ms). Defaults to the end of the newest candle, or the newest deal if later. */
   now?: number;
-  /** Bias timeframe. Default "15m". */
-  timeframe?: BiasTimeframe;
-  /** 30m+: candles of that timeframe, oldest first (≥ 15 for a full window). Ignored for short timeframes. */
+  /** Default "1m". */
+  timeframe?: ChartTf;
+  /** Candles of `timeframe`, oldest first (≥ 15 for a full window). Ignored for 1m. */
   tfCandles?: readonly Candle[];
-  /** 30m+: liquidations (any age); the ones inside the trailing 15-candle window are summed. */
+  /** Liquidations (any age); the ones inside the trailing 15-candle window are summed. Ignored for 1m. */
   liqEvents?: readonly BiasLiq[];
 }
 
-/** A cross-exchange liquidation for the long-timeframe window. */
+/** A cross-exchange liquidation for the 15-candle window. */
 export interface BiasLiq {
   side: "LONG" | "SHORT";
   usd: number;
@@ -95,12 +95,12 @@ export interface BiasBreakdown {
   scaleFloor: number;
   rawLiq: number;
   liqDamped: boolean;
-  /** Scoring window (15m for short timeframes, 15 candles otherwise). */
+  /** Scoring window (15 candles). */
   windowMs: number;
 }
 
 export interface BiasResult {
-  timeframe: BiasTimeframe;
+  timeframe: ChartTf;
   netScore: number;
   cvdScore: number;
   priceScore: number;
@@ -133,6 +133,9 @@ export function deriveContractSize(candles: readonly Candle[]): number {
   return est.length % 2 ? est[m] : (est[m - 1] + est[m]) / 2;
 }
 
+/** Trades that open positions count for more than trades that close them. */
+const intentWeight = (openFlag: number): number => (openFlag === 1 ? 1.25 : openFlag === 2 ? 0.75 : 1.0);
+
 /** Component 1: taker CVD with open-interest intent, cold-start candle backfill and volume pace. */
 function cvdComponent(candles: readonly Candle[], deals: readonly BiasDeal[], now: number) {
   const start = now - WINDOW_MS;
@@ -145,8 +148,7 @@ function cvdComponent(candles: readonly Candle[], deals: readonly BiasDeal[], no
     if (!(d.timestampMs >= start) || !(d.timestampMs <= now)) continue;
     const notional = d.price * d.vol * contractSize;
     if (!(notional > 0) || !Number.isFinite(notional)) continue;
-    const intent = d.openFlag === 1 ? 1.25 : d.openFlag === 2 ? 0.75 : 1.0;
-    weightedNetUsd += (d.side === 1 ? 1 : -1) * notional * intent;
+    weightedNetUsd += (d.side === 1 ? 1 : -1) * notional * intentWeight(d.openFlag);
     dealsTotalUsd += notional;
     dealsUsed++;
     if (d.timestampMs < earliestDealTs) earliestDealTs = d.timestampMs;
@@ -262,8 +264,8 @@ export function classifyRegime(netScore: number, cvdScore: number, priceScore: n
 }
 
 export function calculateBiasScore(input: BiasInput): BiasResult {
-  const timeframe = input.timeframe ?? "15m";
-  if (!isShortTimeframe(timeframe)) return longTimeframeBias(input, timeframe);
+  const timeframe = input.timeframe ?? "1m";
+  if (timeframe !== "1m") return candleBias(input, timeframe);
   const candles = input.candles.filter(validCandle).slice(-60);
   const deals = input.deals.filter(
     (d) => Number.isFinite(d.price) && d.price > 0 && Number.isFinite(d.vol) && d.vol > 0 && Number.isFinite(d.timestampMs),
@@ -313,13 +315,13 @@ export function calculateBiasScore(input: BiasInput): BiasResult {
 }
 
 /* ------------------------------------------------------------------ */
-/* 30m … 1w: trailing 15 candles of the selected timeframe             */
+/* Every timeframe but 1m: trailing 15 candles of that timeframe       */
 /* ------------------------------------------------------------------ */
 
 const BARS = 15;
 
-function longTimeframeBias(input: BiasInput, timeframe: BiasTimeframe): BiasResult {
-  const tfMs = TF_MS[timeframe];
+function candleBias(input: BiasInput, timeframe: ChartTf): BiasResult {
+  const tfMs = CHART_TF_MS[timeframe];
   const candles = (input.tfCandles ?? []).filter(validCandle).slice(-60);
   const last = candles[candles.length - 1];
   const now = fin(input.now ?? (last ? last.t + tfMs - 1 : 0), 0);
@@ -327,10 +329,21 @@ function longTimeframeBias(input: BiasInput, timeframe: BiasTimeframe): BiasResu
   const win = candles.slice(-BARS);
   const windowStart = win.length ? win[0].t : now - BARS * tfMs;
 
-  // 1) Intrabar delta × volume pace (±20).
+  // 1) Taker flow × volume pace (±20): real trades on 10s / 1s, intrabar delta otherwise.
+  const contractSize = deriveContractSize(isSubMinute(timeframe) ? input.candles.filter(validCandle) : candles);
   let weightedNetUsd = 0;
   let totalUsd = 0;
-  for (const c of win) {
+  let dealsUsed = 0;
+  if (isSubMinute(timeframe)) {
+    for (const d of input.deals) {
+      const notional = d.price * d.vol * contractSize;
+      if (!(d.timestampMs >= windowStart) || !(d.timestampMs <= now) || !(notional > 0) || !Number.isFinite(notional)) continue;
+      weightedNetUsd += (d.side === 1 ? 1 : -1) * notional * intentWeight(d.openFlag);
+      totalUsd += notional;
+      dealsUsed++;
+    }
+  }
+  for (const c of isSubMinute(timeframe) ? [] : win) {
     const a = Math.max(0, fin(c.a));
     weightedNetUsd += ((c.c - c.o) / Math.max(c.h - c.l, 1e-12)) * a;
     totalUsd += a;
@@ -342,7 +355,8 @@ function longTimeframeBias(input: BiasInput, timeframe: BiasTimeframe): BiasResu
     // Per-candle averages, so a partial live candle in a short window doesn't fake a slowdown.
     const priorAvg = prior.reduce((s, c) => s + Math.max(0, fin(c.a)), 0) / prior.length;
     baselineUsd = priorAvg * win.length;
-    pace = clamp(totalUsd / Math.max(baselineUsd, 1), 0.65, 1.5);
+    // A quiet coin can have no earlier trades at all on 10s / 1s: that is no pace signal, not a surge.
+    if (baselineUsd > 0 || !isSubMinute(timeframe)) pace = clamp(totalUsd / Math.max(baselineUsd, 1), 0.65, 1.5);
   }
   const cvdRatio = clamp(weightedNetUsd / Math.max(totalUsd, 1), -1, 1);
   const cvdRaw = clamp(CVD_MAX * cvdRatio * pace, -CVD_MAX, CVD_MAX);
@@ -382,9 +396,9 @@ function longTimeframeBias(input: BiasInput, timeframe: BiasTimeframe): BiasResu
     regime: classifyRegime(netScore, cvdScore, priceScore, liqScore),
     breakdown: {
       windowMs: BARS * tfMs,
-      contractSize: deriveContractSize(candles),
-      dealsUsed: 0,
-      backfilledCandles: win.length,
+      contractSize,
+      dealsUsed,
+      backfilledCandles: isSubMinute(timeframe) ? 0 : win.length,
       weightedNetUsd: fin(weightedNetUsd),
       total15mUsd: fin(totalUsd),
       baseline15mUsd: fin(baselineUsd),
