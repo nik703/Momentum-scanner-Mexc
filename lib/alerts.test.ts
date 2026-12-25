@@ -59,3 +59,12 @@ test("evicted only when rank > 15 or filtered out, then re-arms", () => {
   assert.equal(known.has("S2"), false);
   assert.deepEqual(evaluateTop10Entries(known, base), ["S2"]);
 });
+
+test("a held symbol flickering through a filter alerts once; a released one re-arms", () => {
+  const known = new Set(["A"]);
+  assert.deepEqual(evaluateTop10Entries(known, ["A", "B"]), ["B"]);
+  assert.deepEqual(evaluateTop10Entries(known, ["A"], new Set(["B"])), []);
+  assert.deepEqual(evaluateTop10Entries(known, ["A", "B"]), []);
+  evaluateTop10Entries(known, ["A"], new Set());
+  assert.deepEqual(evaluateTop10Entries(known, ["A", "B"]), ["B"]);
+});

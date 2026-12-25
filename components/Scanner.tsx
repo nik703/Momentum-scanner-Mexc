@@ -22,6 +22,9 @@ import {
 } from "./TerminalHeader";
 import { Badge, cx } from "./ui/primitives";
 
+const ON_OFF = ["0", "1"] as const;
+/** A contract hidden for a volume % between this and 0 may flicker back: it doesn't alert again. */
+const VOL_HOLD_PCT = -10;
 const THEMES = ["dark", "light"] as const satisfies readonly Theme[];
 // One-time: carry an explicit old "Ping: OFF" over to a muted volume. Runs at module load, before
 // any component reads the persisted volume.
@@ -52,6 +55,7 @@ function focusVisibleSearch(): void {
 export function Scanner() {
   const [tf, setTf] = usePersistentState<Timeframe>("mx-tf", "15M", TIMEFRAMES);
   const [minVol, setMinVol] = usePersistentState<MinVolume>("mx-minvol", "0", MIN_VOLUMES);
+  const [posVol, setPosVol] = usePersistentState<"0" | "1">("mx-posvol", "0", ON_OFF);
   const [limit] = useLeaderboardLimit();
   const [theme, setTheme] = usePersistentState<Theme>("mx-theme", "dark", THEMES);
   const { volume, auditionVolume } = useAudioVolume();
@@ -81,9 +85,9 @@ export function Scanner() {
   // Freeze every leaderboard input while focused, so the hidden or stale boards never re-sort or
   // re-render (search typing, filter clicks and store snapshots included). React's "adjust state
   // during render" pattern: no effects, no refs.
-  type BoardInputs = { rows: typeof snap.rows; tf: Timeframe; minVol: MinVolume; query: string; limit: number; stale: boolean; syncedAt: number | null };
+  type BoardInputs = { rows: typeof snap.rows; tf: Timeframe; minVol: MinVolume; posVol: boolean; query: string; limit: number; stale: boolean; syncedAt: number | null };
   const [frozen, setFrozen] = useState<BoardInputs | null>(null);
-  const current: BoardInputs = { rows: snap.rows, tf, minVol, query, limit, stale: snap.staleSince !== null, syncedAt: snap.bootstrapAt };
+  const current: BoardInputs = { rows: snap.rows, tf, minVol, posVol: posVol === "1", query, limit, stale: snap.staleSince !== null, syncedAt: snap.bootstrapAt };
   // The one snapshot published while focused is the first load finishing: let it in.
   if (inspect && frozen?.syncedAt !== snap.bootstrapAt) setFrozen(current);
   if (!inspect && frozen) setFrozen(null);
@@ -153,16 +157,21 @@ export function Scanner() {
     return () => window.removeEventListener("keydown", onKey);
   }, [setTf, toggleTheme, closeDrawer]);
 
-  // Ranks the contracts that pass the volume filter. Values for every timeframe are already in memory,
+  // Ranks the contracts that pass the volume filters. Values for every timeframe are already in memory,
   // so switching timeframe is just a re-sort with no refetch.
   const ranked = useMemo(() => {
     const min = Number(board.minVol);
     const gainers: BoardRow[] = [];
     const losers: BoardRow[] = [];
+    const hold = new Set<string>();
     for (const r of board.rows) {
       if (r.amount24 < min) continue;
       const m = r.tf[board.tf];
       if (m.move === null) continue;
+      if (board.posVol && m.volChange !== null && m.volChange < 0) {
+        if (m.volChange >= VOL_HOLD_PCT) hold.add(r.symbol);
+        continue;
+      }
       const row: BoardRow = {
         rank: 0,
         symbol: r.symbol,
@@ -180,14 +189,15 @@ export function Scanner() {
     losers.sort((a, b) => a.move - b.move);
     gainers.forEach((r, i) => (r.rank = i + 1));
     losers.forEach((r, i) => (r.rank = i + 1));
-    return { gainers, losers, gSyms: gainers.map((r) => r.symbol), lSyms: losers.map((r) => r.symbol) };
-  }, [board.rows, board.tf, board.minVol]);
+    return { gainers, losers, hold, gSyms: gainers.map((r) => r.symbol), lSyms: losers.map((r) => r.symbol) };
+  }, [board.rows, board.tf, board.minVol, board.posVol]);
 
   const alerts = useLeaderboardAlerts({
     gainers: ranked.gSyms,
     losers: ranked.lSyms,
     timeframe: board.tf,
-    minVolume: board.minVol,
+    volumeFilter: `${board.minVol}|${board.posVol}`,
+    hold: ranked.hold,
     live: snap.status === "CONNECTED",
     volume,
     isDrawerOpen: Boolean(inspect),
@@ -221,6 +231,8 @@ export function Scanner() {
           onTimeframe={setTf}
           minVolume={minVol}
           onMinVolume={setMinVol}
+          positiveVolOnly={posVol === "1"}
+          onPositiveVolOnly={(v) => setPosVol(v ? "1" : "0")}
           query={query}
           onQuery={setQuery}
           theme={theme}

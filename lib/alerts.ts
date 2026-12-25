@@ -18,15 +18,18 @@ export function seedKnownTop15(known: Set<string>, ranked: readonly string[]): v
  *    once its rank is above 15 or it is filtered out of the ranking. This stops
  *    a contract bouncing between Rank 9 and Rank 13 from re-triggering.
  *
+ * Symbols in `hold` are hidden only by a filter they sit right at the edge of. They stay known, so
+ * flickering in and out of the ranking doesn't re-trigger them.
+ *
  * Mutates `known` in place and returns the fresh entries in rank order.
  */
-export function evaluateTop10Entries(known: Set<string>, ranked: readonly string[]): string[] {
+export function evaluateTop10Entries(known: Set<string>, ranked: readonly string[], hold?: ReadonlySet<string>): string[] {
   const entered: string[] = [];
   for (let i = 0; i < Math.min(ALERT_ZONE, ranked.length); i++) {
     if (!known.has(ranked[i])) entered.push(ranked[i]);
   }
   const top15 = new Set(ranked.slice(0, HYSTERESIS_ZONE));
-  for (const s of known) if (!top15.has(s)) known.delete(s);
+  for (const s of known) if (!top15.has(s) && !hold?.has(s)) known.delete(s);
   for (const s of top15) known.add(s);
   return entered;
 }
@@ -34,7 +37,9 @@ export function evaluateTop10Entries(known: Set<string>, ranked: readonly string
 export interface AlertTick {
   gainers: readonly string[];
   losers: readonly string[];
-  /** Timeframe + volume filter. A change reseeds both registries silently. */
+  /** Symbols to keep known while filtered out (see evaluateTop10Entries). */
+  hold?: ReadonlySet<string>;
+  /** Timeframe + volume filters. A change reseeds both registries silently. */
   contextKey: string;
   /** Live socket CONNECTED. */
   live: boolean;
@@ -79,8 +84,8 @@ export class LeaderboardAlertEngine {
       seedKnownTop15(this.losersKnownTop15, t.losers);
       return { gainers: [], losers: [], audible: false, reseeded: true };
     }
-    const g = evaluateTop10Entries(this.gainersKnownTop15, t.gainers);
-    const l = evaluateTop10Entries(this.losersKnownTop15, t.losers);
+    const g = evaluateTop10Entries(this.gainersKnownTop15, t.gainers, t.hold);
+    const l = evaluateTop10Entries(this.losersKnownTop15, t.losers, t.hold);
     if (!t.live) return { gainers: [], losers: [], audible: false, reseeded: false };
     const fresh = g.length > 0 || l.length > 0;
     return { gainers: g, losers: l, audible: fresh && !t.muted, reseeded: false };

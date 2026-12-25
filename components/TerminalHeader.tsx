@@ -4,7 +4,7 @@ import { TIMEFRAMES, type Timeframe } from "@/lib/types";
 import { ContractLookup } from "./ContractLookup";
 import { THEMES, type Theme } from "@/hooks/useAppSettings";
 import { DataSourcesSection, LeaderboardRowsControl, SettingsAction, SettingsDivider, SettingsPopover, SettingsRow, VolumeControl } from "./SettingsPopover";
-import { Kbd, SegmentedControl } from "./ui/primitives";
+import { cx, Kbd, SegmentedControl } from "./ui/primitives";
 
 export const MIN_VOLUMES = ["0", "1000000", "5000000", "25000000"] as const;
 export type MinVolume = (typeof MIN_VOLUMES)[number];
@@ -22,6 +22,9 @@ interface Props {
   onTimeframe: (tf: Timeframe) => void;
   minVolume: MinVolume;
   onMinVolume: (v: MinVolume) => void;
+  /** Hide contracts whose volume % (for the active timeframe) is negative. */
+  positiveVolOnly: boolean;
+  onPositiveVolOnly: (v: boolean) => void;
   query: string;
   onQuery: (q: string) => void;
   theme: Theme;
@@ -38,6 +41,25 @@ function VolumeFilter(p: Pick<Props, "minVolume" | "onMinVolume">) {
       <span className="text-[10px] font-medium uppercase tracking-wider text-fg-3">24h Vol</span>
       <SegmentedControl label="Minimum 24h volume" value={p.minVolume} onChange={p.onMinVolume} options={MIN_VOL_OPTS} mono />
     </div>
+  );
+}
+
+function PositiveVolToggle({ positiveVolOnly: on, onPositiveVolOnly }: Pick<Props, "positiveVolOnly" | "onPositiveVolOnly">) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      aria-label="Hide negative volume %"
+      title="Hide contracts with a negative volume % on the current timeframe"
+      data-testid="positive-vol"
+      onClick={() => onPositiveVolOnly(!on)}
+      className={cx(
+        "num inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[3px] border px-2 text-[11.5px] font-medium transition-colors",
+        on ? "border-gain bg-gain-tint text-gain" : "border-line text-fg-2 hover:text-fg",
+      )}
+    >
+      +VOL %
+    </button>
   );
 }
 
@@ -73,6 +95,7 @@ export function TerminalHeader(p: Props) {
 
         <div className="hidden items-center gap-3 lg:flex">
           <VolumeFilter {...p} />
+          <PositiveVolToggle {...p} />
         </div>
 
         {/* One lookup at every width: it fills the gap between the timeframe and the cog. */}
@@ -113,10 +136,13 @@ export function TerminalHeader(p: Props) {
         </div>
       </header>
 
-      {/* Below lg the volume filter moves to a secondary toolbar so the top bar stays 44px tall.
+      {/* Below lg the volume filters move to a secondary toolbar so the top bar stays 44px tall.
           Both bars stack above the startup overlay (z-[22]), so they work while the boards load. */}
       <div className="relative z-[25] flex flex-wrap items-center gap-2 border-b border-line bg-panel px-2 py-1.5 sm:px-3 lg:hidden">
         <VolumeFilter {...p} />
+        <div className="ml-auto flex">
+          <PositiveVolToggle {...p} />
+        </div>
       </div>
     </>
   );

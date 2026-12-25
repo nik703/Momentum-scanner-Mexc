@@ -47,7 +47,7 @@ Browser ──GET /api/scanner (CDN: s-maxage=12, swr=24)──► Vercel fn ─
 | `hooks/useScanner.ts` | Scanner data: bootstrap, then `sub.tickers`, then a silent re-sync every 60s and when the tab becomes visible or the connection returns. Pauses entirely in Single-Coin Focus Mode. |
 | `hooks/useLeaderboardAlerts.ts` + `lib/alerts.ts` | Top 10 entry alerts with Top 15 hysteresis. |
 | `lib/audio.ts` | Web Audio chime: 880Hz then 1320Hz sine, 180ms exponential envelope. |
-| `components/TerminalHeader.tsx` | Sticky 44px control bar: timeframe, volume filter, rows, search, theme, ping. |
+| `components/TerminalHeader.tsx` | Sticky 44px control bar: timeframe, 24h volume filter, `+VOL %` toggle (hides contracts with a negative volume % on the active timeframe and re-ranks the rest), rows, search, theme, ping. |
 | `components/LeaderboardTable.tsx` | 36px rows, sticky headers, magnitude bars on the move cell, Top 10 alert line. |
 | `components/StartupOverlay.tsx` | Frosted cover on first load. Its bar counts four real startup steps: MEXC socket open, `/api/scanner` loaded, ticker subscription confirmed, symbol list loaded. Fades out when all are done, or after 6s regardless. The header bars and coin drawer stack above it and stay usable. |
 | `lib/resume.ts` | Session resume. The boards (and the open coin, per tab) are saved when the tab is hidden. A reload or discarded tab within 12h shows them dimmed, marked `UPDATING · PRICES FROM …`, instead of the overlay, until the first sync lands. |
@@ -98,9 +98,9 @@ Limits set by the exchanges, not by this app:
 
 Each board keeps a `Set<string>` of known Top 15 symbols for the active timeframe (`gainersKnownTop15` / `losersKnownTop15`).
 
-1. **Silent reset.** On first load, and whenever the timeframe or the 24h volume filter changes, each set is filled with the current Ranks 1–15. No sound plays.
+1. **Silent reset.** On first load, and whenever the timeframe or a volume filter changes, each set is filled with the current Ranks 1–15. No sound plays.
 2. **Live check.** Any symbol in Ranks 1–10 that is not in the set triggers a chime and gets a `NEW` badge for 15s. A symbol moving up from Ranks 11–15 is already in the set, so it stays silent. Chimes are spaced at least 1.5s apart, and entries that arrive inside that window share one follow-up chime.
-3. **Hysteresis.** After each check, Ranks 1–15 are added to the set. A symbol is removed only when its rank goes above 15 or it gets filtered out, so a contract bouncing between Rank 9 and Rank 13 never re-triggers.
+3. **Hysteresis.** After each check, Ranks 1–15 are added to the set. A symbol is removed only when its rank goes above 15 or it gets filtered out, so a contract bouncing between Rank 9 and Rank 13 never re-triggers. A contract hidden by `+VOL %` stays in the set while its volume % is between −10% and 0, so hovering around zero doesn't re-trigger it either.
 
 While the socket is not `CONNECTED`, the sets keep updating but no sound plays, so a reconnect doesn't cause a burst of chimes. Search and the row-count setting never affect rankings.
 
@@ -293,7 +293,7 @@ All toggles live in a top-right cog: a 28px button that opens a 256px panel. Cli
 | | Chart Formations (`mexc_chart_formations`, default on) |
 | | Liquidation Sources (shared with the main page) |
 
-The header keeps only the live filters (timeframe, 24h volume, search). The chart toolbar keeps only zoom and the timeframe buttons.
+The header keeps only the live filters (timeframe, 24h volume, `+VOL %`, search). The chart toolbar keeps only zoom and the timeframe buttons.
 
 ### Alert volume
 

@@ -20,8 +20,10 @@ interface Options {
   /** Losers ranked 1..N (symbols). */
   losers: readonly string[];
   timeframe: Timeframe;
-  /** 24h volume filter value. Changing it resets the boards silently, like a timeframe change. */
-  minVolume: string;
+  /** Value of the volume filters. Changing it resets the boards silently, like a timeframe change. */
+  volumeFilter: string;
+  /** Symbols just past the edge of the volume % filter: they stay known while hidden. */
+  hold?: ReadonlySet<string>;
   /** Live socket is CONNECTED. Rankings keep updating silently while it is not. */
   live: boolean;
   /** Shared 0..100 alert volume; 0 = muted. */
@@ -45,7 +47,7 @@ const EMPTY: LeaderboardAlerts = { gainersNew: new Map(), losersNew: new Map() }
 /**
  * Top 10 entry alerts with Top 15 hysteresis (engine: LeaderboardAlertEngine in lib/alerts.ts).
  *
- * - Silent seeding: on first hydration and whenever the timeframe or 24h volume filter changes,
+ * - Silent seeding: on first hydration and whenever the timeframe or a volume filter changes,
  *   `gainersKnownTop15` / `losersKnownTop15` are reset to the current Ranks 1–15 with no sound.
  * - Live evaluation: a symbol in Ranks 1–10 that is not in its board's registry gets a 15s
  *   NEW badge and a chime. One chime plays right away; entries during the next 1.5s share one
@@ -124,7 +126,8 @@ export function useLeaderboardAlerts(o: Options): LeaderboardAlerts {
     const d = engine.current.tick({
       gainers: o.gainers,
       losers: o.losers,
-      contextKey: `${o.timeframe}|${o.minVolume}`,
+      contextKey: `${o.timeframe}|${o.volumeFilter}`,
+      hold: o.hold,
       live: o.live,
       muted: muted.current,
     });
@@ -153,7 +156,7 @@ export function useLeaderboardAlerts(o: Options): LeaderboardAlerts {
         playLeaderboardPing(volume.current);
       }, CHIME_COOLDOWN_MS - since);
     }
-  }, [o.gainers, o.losers, o.timeframe, o.minVolume, o.live]);
+  }, [o.gainers, o.losers, o.timeframe, o.volumeFilter, o.hold, o.live]);
 
   return state;
 }
