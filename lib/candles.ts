@@ -127,6 +127,15 @@ export const bucketAt = (ts: number, intervalMs: number, phase = 0): number =>
 /** Offset of a series' bucket grid, read from one of its open times (0 for UTC-aligned intervals). */
 export const gridPhase = (t: number, intervalMs: number): number => ((t % intervalMs) + intervalMs) % intervalMs;
 
+/** Largest distance from MEXC's price at which another venue's history is still the same coin (as in contractHistory.ts). */
+const MAX_PRICE_GAP = 0.25;
+
+/** False when `price` is too far from the MEXC `reference` to be the same coin. True when either is unknown. */
+export function plausiblePrice(price: number | null | undefined, reference: number | null | undefined): boolean {
+  if (!price || !reference || !(price > 0) || !(reference > 0)) return true;
+  return Math.abs(price / reference - 1) <= MAX_PRICE_GAP;
+}
+
 /**
  * onPriceTick for a candle series (1M, or the bias timeframe 3m … 1w), in place and O(1):
  *  - same bucket as the newest candle: high = max, low = min, close = price (newest prices only),
@@ -251,12 +260,17 @@ export class TradeCandleBuilder {
   /** Exchange time of the newest price applied (fill or ticker): only a newer one moves a close. */
   private lastTs = Number.NEGATIVE_INFINITY;
 
-  constructor(
-    readonly bucketMs: number,
-    readonly keep: number,
-    /** Base units per contract, so v × p × contractSize is USDT turnover. Null means turnover is unknown. */
-    private contractSize: number | null,
-  ) {}
+  readonly bucketMs: number;
+  readonly keep: number;
+  /** Base units per contract, so v × p × contractSize is USDT turnover. Null means turnover is unknown. */
+  private contractSize: number | null;
+
+  // No parameter properties: the tests run with Node's type stripping, which rejects them.
+  constructor(bucketMs: number, keep: number, contractSize: number | null) {
+    this.bucketMs = bucketMs;
+    this.keep = keep;
+    this.contractSize = contractSize;
+  }
 
   /** Seeds the last price (e.g. from the latest Min1 close) so flat buckets can start before the first trade. */
   seed(price: number): void {
@@ -357,6 +371,16 @@ export class TradeCandleBuilder {
     }
     if (changed) this.trim();
     return changed;
+  }
+
+  /** Puts back candles older than the rebuilt ones (a rebuild only reaches as far as the trade log does). */
+  prepend(older: readonly Candle[]): void {
+    const first = this.candles[0];
+    // The first rebuilt bucket can be cut short by the log's limit: the fuller version of it stays.
+    const keep = older.filter((c) => !first || c.t < first.t || (c.t === first.t && c.v > first.v));
+    if (first && keep[keep.length - 1]?.t === first.t) this.candles.shift();
+    this.candles.unshift(...keep);
+    this.trim();
   }
 
   private trim() {

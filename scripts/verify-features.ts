@@ -52,7 +52,7 @@ import {
 } from "../lib/candles.ts";
 import { normalizeDeals } from "../lib/mexc.ts";
 import { bucketLiquidations, liqBarLayout, TF_BUCKET_MS } from "../lib/liqBuckets.ts";
-import { binanceStreams, binanceUrl, bybitTopic, okxInstIds } from "../lib/liquidationFeed.ts";
+import { binanceStreams, binanceUrl, bybitTopic, LiquidationFeed, okxInstIds } from "../lib/liquidationFeed.ts";
 import { diffChannels, focusChannels, tickersChannels } from "../lib/mexcSocket.ts";
 import {
   instrumentBase,
@@ -105,7 +105,7 @@ const finiteResult = (r: BiasResult) => {
 /* ------------------------------------------------------------------ */
 const T0 = Date.UTC(2026, 10, 21, 12, 0);
 
-console.log("\n[1] calculateBiasScore: 4-factor orderflow model");
+console.log("\n[1] calculateBiasScore: 3-part orderflow model (flow, price, liquidations)");
 
 const CS = 0.0001;
 const NOW = T0 + 60 * 60_000 - 1;
@@ -840,6 +840,17 @@ check("side conventions: Bitget position side, Gate signed order size, Kraken ta
   assert.deepEqual(g.map((e) => [e.side, e.usd]), [["LONG", 12], ["SHORT", 18]]);
   assert.equal(parseKrakenLiquidation(`{"feed":"trade","product_id":"PF_XBTUSD","type":"liquidation","side":"sell","qty":1,"price":60000,"time":${T},"uid":"k"}`, "BTC")[0].side, "LONG");
   assert.equal(parseHtxLiquidation(`{"op":"notify","topic":"public.BTC-USDT.liquidation_orders","data":[{"contract_code":"BTC-USDT","direction":"buy","price":60000,"trade_turnover":600,"created_at":${T}}]}`, "BTC")[0].side, "SHORT");
+});
+check("a Kraken trade_snapshot never pings or counts, on the first connect or a reconnect", () => {
+  const row = (uid: string) => ({ feed: "trade", product_id: "PF_XBTUSD", type: "liquidation", side: "sell", qty: 1, price: 60_000, time: Date.now(), uid });
+  const snapshot = (...ids: string[]) => ({ feed: "trade_snapshot", product_id: "PF_XBTUSD", trades: ids.map(row) });
+  const feed = new LiquidationFeed("BTC", ["kraken"]);
+  const pinged: string[] = [];
+  feed.onEvents((es) => pinged.push(...es.map((e) => e.id)));
+  // add() is what the socket hands every parsed frame to.
+  for (const frame of [snapshot("old"), row("live"), snapshot("old", "live", "missed")]) feed["add"](parseKrakenLiquidation(frame, "BTC"));
+  assert.deepEqual(pinged, ["KRK:PF_XBTUSD:live"]);
+  assert.equal(feed["build"]().session.count, 1);
 });
 check("dYdX keeps only LIQUIDATED/DELEVERAGED trades (forced liquidations)", () => {
   const iso = new Date().toISOString();

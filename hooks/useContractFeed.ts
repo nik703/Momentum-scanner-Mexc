@@ -5,8 +5,9 @@ import { ContractFeed, type ContractSeed, type ContractSnapshot } from "@/lib/co
 
 /**
  * REST hydrate + live MEXC kline/deal/ticker stream for one contract.
- * A new feed is created per symbol. Switching symbol or closing the drawer runs stop(),
- * which sends unsub.kline / unsub.deal / unsub.ticker before closing the socket.
+ * A new feed is created per symbol. Switching symbol or closing the drawer runs stop(), which only
+ * detaches this feed's listeners: the shared socket stays open, and the focus owner (useScanner)
+ * sends the unsub frames.
  * `seed` (the main page's snapshot of this contract) is read once: the drawer is keyed by symbol,
  * so a new symbol always mounts a new feed.
  *

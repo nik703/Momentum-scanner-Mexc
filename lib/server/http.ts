@@ -4,7 +4,8 @@
  */
 
 /**
- * The API routes take no query parameters. The CDN keys its cache on the full URL, so `?cb=1`,
+ * For routes that take no query parameters (all but the contract route, which accepts only a known
+ * `?tf=`: see parseTimeframeQuery). The CDN keys its cache on the full URL, so `?cb=1`,
  * `?cb=2`... would each miss the cache and reach the function. Rejecting any query string stops
  * cache-busting from turning into upstream traffic.
  */

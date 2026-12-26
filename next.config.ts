@@ -1,12 +1,14 @@
 import type { NextConfig } from "next";
+import pkg from "./package.json";
 
 const isDev = process.env.NODE_ENV === "development";
 
 /**
  * Every origin the BROWSER talks to. REST calls to MEXC go through our own /api routes ('self');
- * the browser only opens WebSockets to the exchanges, plus two public contract-metadata REST
- * endpoints (OKX ctVal, Gate quanto_multiplier) for USD conversion. OKX is listed with and without :8443 because the client
- * tries :443 first and falls back to the documented :8443 endpoint.
+ * the browser opens WebSockets to the exchanges and calls their public REST APIs for contract
+ * metadata (OKX ctVal, Gate quanto_multiplier, for USD conversion) and for drawer history when our own
+ * route has none (Bybit, Binance, OKX, Gate). OKX's WebSocket is listed with and without :8443 because
+ * the client tries :443 first and falls back to the documented :8443 endpoint.
  */
 const CONNECT_SRC = [
   "'self'",
@@ -54,6 +56,8 @@ const SECURITY_HEADERS = [
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // Shown beside the GitHub link in the settings.
+  env: { NEXT_PUBLIC_APP_VERSION: pkg.version },
   poweredByHeader: false,
   compress: true,
   // No browser source maps in production: the client bundle doesn't ship original source paths.

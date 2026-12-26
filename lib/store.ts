@@ -43,6 +43,9 @@ export interface WsTicker {
 
 const FLUSH_MS = 250;
 const KEEP_MISSING_MS = 15 * 60_000;
+/** A fallback venue priced further than this from MEXC lists another coin under the same ticker. */
+const MAX_VENUE_GAP = 0.1;
+const sameCoin = (mexc: number, venue: number) => Math.abs(mexc / venue - 1) <= MAX_VENUE_GAP;
 
 /**
  * Framework-agnostic store. WebSocket ticks mutate per-symbol state in place
@@ -101,7 +104,8 @@ export class ScannerStore {
   /**
    * Single-coin focus mode: stop the 250ms flush entirely, so there are no candle rolls, row
    * rebuilds or snapshot emits, and the leaderboards never re-sort or re-render. Data that
-   * arrives meanwhile (e.g. an in-flight bootstrap) is kept and published on resume().
+   * arrives meanwhile is kept and published on resume(). Two things still get through: the first
+   * load, so the boards are ready behind the drawer, and the connection status (see setStatus).
    */
   pause() {
     this.paused = true;
@@ -142,13 +146,19 @@ export class ScannerStore {
     const next = new Map<string, SymbolState>();
     for (const s of p.symbols) {
       if (!validBootstrapSymbol(s)) continue;
-      const prev = this.syms.get(s.symbol);
+      const known = this.syms.get(s.symbol);
+      const prev = known?.foreign ? undefined : known; // an unconfirmed venue's figures are never carried over
       // Keep the freshest price: a WS tick newer than the snapshot wins.
       const price = prev && (this.meta.lastTickAt ?? 0) > p.generatedAt ? prev.price : s.lastPrice;
-      if (prev && !prev.foreign && s.at !== undefined && prev.at === s.at) {
+      if (prev && s.at !== undefined && prev.at === s.at) {
         // Same server candles as last time: this state already has every tick since, so keep it.
         prev.price = price;
         next.set(s.symbol, prev);
+        continue;
+      }
+      const otherCoin = foreign && prev !== undefined && !sameCoin(prev.price, s.lastPrice);
+      if (otherCoin && p.generatedAt - (prev.at ?? 0) < KEEP_MISSING_MS) {
+        next.set(s.symbol, prev); // MEXC's own recent candles, with live prices, beat another coin's
         continue;
       }
       const st: SymbolState = {
@@ -166,7 +176,7 @@ export class ScannerStore {
         liveDelta: 0,
       };
       if (foreign) {
-        if (prev && !prev.foreign && prev.amount24 > 0 && s.amount24 > 0) {
+        if (prev && !otherCoin && prev.amount24 > 0 && s.amount24 > 0) {
           // Already confirmed on MEXC: scale the venue's candle turnover to MEXC's 24h ratio and
           // anchor on MEXC's own 24h figures, so live deltas stay MEXC-only.
           const k = prev.amount24 / s.amount24;
@@ -174,11 +184,13 @@ export class ScannerStore {
           st.anchorAmount24 = prev.amount24;
           st.anchorVolume24 = prev.volume24;
         } else {
+          // Hidden once ticks flow, until its first MEXC tick confirms or drops it.
+          st.price = s.lastPrice;
           st.amount24 = s.amount24;
           st.volume24 = s.volume24;
           st.foreign = true;
         }
-      } else if (prev && !prev.foreign) {
+      } else if (prev) {
         st.liveDelta = liveDeltaTurnover(st, {
           amount24: prev.amount24,
           volume24: prev.volume24,
@@ -235,6 +247,13 @@ export class ScannerStore {
         amount24: finiteNonNeg(tk.amount24) ? tk.amount24 : undefined,
         volume24: finiteNonNeg(tk.volume24) ? tk.volume24 : undefined,
       };
+      if (st.foreign && !sameCoin(clean.lastPrice, st.price)) {
+        // The venue's candles are another coin's. A later sync may add the symbol again; a venue's
+        // copy stays hidden until it gets through this same check.
+        this.syms.delete(tk.symbol);
+        touched = true;
+        continue;
+      }
       if (st.foreign) {
         // First MEXC tick for a fallback-venue symbol: it is listed on MEXC. Rescale the venue's
         // candle turnover by MEXC/venue 24h turnover and anchor on MEXC's figures.
@@ -264,6 +283,10 @@ export class ScannerStore {
     if (this.meta.status === status) return;
     this.meta.status = status;
     this.dirty = true;
+    if (!this.paused) return;
+    // Focus mode has no flushes: swap in the status alone, keeping the frozen boards' rows array.
+    this.snapshot = { ...this.snapshot, status };
+    for (const l of this.listeners) l();
   }
 
   setError(error: string | null) {

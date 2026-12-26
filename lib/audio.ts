@@ -12,10 +12,11 @@
  * roughly half as loud as 100. The attack and decay ramps are unchanged, so every level stays
  * click-free.
  *
- * Liquidation pings go through a 90ms cadence scheduler, so simultaneous fills across
- * Binance, Bybit and OKX play in sequence instead of stacking and clipping.
+ * Liquidation pings go through a 90ms cadence scheduler, so simultaneous fills across the
+ * liquidation sources (lib/liqSources.ts) play in sequence instead of stacking and clipping.
  */
 let ctx: AudioContext | null = null;
+const stateListeners = new Set<() => void>();
 
 function getCtx(): AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -25,6 +26,7 @@ function getCtx(): AudioContext | null {
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!Ctor) return null;
     ctx = new Ctor();
+    ctx.addEventListener("statechange", () => stateListeners.forEach((l) => l()));
   }
   return ctx;
 }
@@ -33,7 +35,7 @@ function getCtx(): AudioContext | null {
 export async function unlockAudio(): Promise<boolean> {
   const c = getCtx();
   if (!c) return false;
-  if (c.state === "suspended") {
+  if (c.state !== "running") { // "suspended", or "interrupted" on iOS
     try {
       await c.resume();
     } catch {
@@ -45,6 +47,14 @@ export async function unlockAudio(): Promise<boolean> {
 
 export function isAudioUnlocked(): boolean {
   return ctx?.state === "running";
+}
+
+/** Calls `fn` whenever isAudioUnlocked() may have changed, whichever control unlocked it. */
+export function onAudioState(fn: () => void): () => void {
+  stateListeners.add(fn);
+  return () => {
+    stateListeners.delete(fn);
+  };
 }
 
 const ATTACK_S = 0.008;

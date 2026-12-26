@@ -1,3 +1,4 @@
+import { plausiblePrice } from "./candles.ts";
 import { fetchKlinesInBrowser } from "./clientContractFallback.ts";
 import type { VenueId } from "./contractHistory.ts";
 import { isShortTimeframe, TF_MS, type BiasTimeframe } from "./timeframes.ts";
@@ -6,7 +7,7 @@ import type { Candle, ContractKline, HistorySource } from "./types.ts";
 /**
  * Client cache of bias-timeframe candles for the Contract Inspection Drawer.
  *
- *  - keyed by (symbol, tf); fresh for 30s (≤ 15m) or 120s (≥ 30m), so switching the dropdown back
+ *  - keyed by (symbol, tf); fresh for 30s (≤ 15m) or 120s (≥ 30m), so switching timeframe back
  *    and forth is instant and never refetches inside the TTL
  *  - concurrent loads of one key share one request
  *  - the selected series is attached to the drawer's live feed (ContractFeed.attachSeries), which
@@ -117,8 +118,10 @@ async function fetchSeries(symbol: string, tf: BiasTimeframe, o: LoadOptions): P
     const unit = body.volumeUnit === "base" ? "base" : "contracts";
     const source = (typeof body.source === "string" ? body.source : "MEXC") as HistorySource;
     const candles = toCandles(body.klines as ContractKline[], unit, o.contractSize ?? null);
+    // Another venue's coin can share the ticker: its history is refused when the price can't be MEXC's.
+    const sameCoin = source === "MEXC" || plausiblePrice(candles[candles.length - 1]?.c, o.priceHint);
     // No valid candles is not "ready": fall through to the browser cascade / an error state.
-    if (candles.length) return { symbol, tf, candles, source, fetchedAt: Date.now() };
+    if (candles.length && sameCoin) return { symbol, tf, candles, source, fetchedAt: Date.now() };
   }
   const serverUnlisted =
     isObj(body) && Array.isArray(body.attempts)

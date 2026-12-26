@@ -44,7 +44,8 @@ function CogIcon() {
  * Dismissal is layered. Click outside closes it. Escape closes the popover FIRST: a
  * capture-phase window listener runs before the app's bubble-phase Escape handler (which closes
  * the Contract Inspection Drawer) and stops the event there, so the drawer stays open. A second
- * Escape then reaches the drawer. The panel always ends with the source-repository link.
+ * Escape then reaches the drawer. A field with an unsaved edit (data-unsaved) comes before both:
+ * its Escape only reverts the edit. The panel always ends with the source-repository link.
  */
 export function SettingsPopover({
   label,
@@ -84,13 +85,18 @@ export function SettingsPopover({
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (e.target instanceof Element && e.target.hasAttribute("data-unsaved")) return; // the field reverts itself
       e.preventDefault();
       e.stopPropagation(); // keep the drawer open; this Escape belongs to the popover
       setOpen(false);
       triggerRef.current?.focus({ preventScroll: true });
     };
     const onPointer = (e: PointerEvent) => {
-      if (rootRef.current && e.target instanceof Node && !rootRef.current.contains(e.target)) setOpen(false);
+      if (!rootRef.current || !(e.target instanceof Node) || rootRef.current.contains(e.target)) return;
+      // Blur now: closing unmounts a focused field without a blur event, which would lose its edit.
+      const el = document.activeElement;
+      if (el instanceof HTMLElement && panelRef.current?.contains(el)) el.blur();
+      setOpen(false);
     };
     window.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", onPointer, true);
@@ -130,7 +136,7 @@ export function SettingsPopover({
           className="num absolute right-0 top-full z-[60] mt-1 max-h-[calc(100dvh-96px)] w-[256px] overflow-y-auto overscroll-contain rounded-[3px] border border-line bg-panel py-1 text-[11.5px] tabular-nums"
         >
           {children}
-          <div className="px-2.5 pb-0.5 pt-1.5" data-section="repo">
+          <div className="flex items-baseline gap-2 px-2.5 pb-0.5 pt-1.5" data-section="repo">
             <a
               href={REPO_URL}
               target="_blank"
@@ -142,6 +148,9 @@ export function SettingsPopover({
               GitHub <span aria-hidden>↗</span>
               <span className="sr-only"> repository {REPO_PATH} (opens in a new tab)</span>
             </a>
+            <span className="num text-[10px] text-fg-3" data-testid={`${testId}-version`}>
+              v{process.env.NEXT_PUBLIC_APP_VERSION}
+            </span>
           </div>
         </div>
       )}
@@ -306,15 +315,17 @@ const LIMIT_PRESETS = [20, 35, 50] as const;
 /**
  * "Leaderboard rows (20-50)": a typed count plus 20 / 35 / 50 quick-sets. Typing is free while
  * focused (nothing is applied per keystroke); Enter or blur parses, clamps to 20..50 and persists
- * (mexc_leaderboard_limit). Unparseable input reverts to the current value. Escape reverts too.
+ * (mexc_leaderboard_limit). Unparseable input reverts to the current value. Escape
+ * reverts an edit and keeps the popover open; with nothing to revert it closes the popover.
  */
 export function LeaderboardRowsControl({ testIdPrefix = "lb-rows" }: { testIdPrefix?: string }) {
   const [limit, setLimit] = useLeaderboardLimit();
   const [draft, setDraft] = useState<string | null>(null); // non-null only while editing
+  const unsaved = draft !== null && draft !== String(limit);
   const inputId = useId();
   const commit = (raw: string) => {
     const v = clampLeaderboardLimit(raw, limit);
-    setLimit(v);
+    if (v !== limit) setLimit(v);
     setDraft(null);
     return v;
   };
@@ -343,13 +354,15 @@ export function LeaderboardRowsControl({ testIdPrefix = "lb-rows" }: { testIdPre
               e.preventDefault();
               const v = commit(e.currentTarget.value);
               setDraft(String(v)); // stay in edit mode, showing the clamped value
-            } else if (e.key === "Escape" && draft !== null) {
+            } else if (e.key === "Escape" && unsaved) {
+              e.preventDefault();
               e.stopPropagation(); // revert the edit; a second Escape closes the popover
               e.nativeEvent.stopImmediatePropagation();
               setDraft(String(limit));
             }
           }}
           aria-describedby={`${inputId}-hint`}
+          data-unsaved={unsaved || undefined}
           data-testid={`${testIdPrefix}-input`}
           className="h-7 w-16 rounded-[3px] border border-line bg-canvas px-1.5 text-right font-mono text-xs tabular-nums text-fg outline-none focus:border-line-strong [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
         />

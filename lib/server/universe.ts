@@ -43,6 +43,15 @@ export async function getUniverse(): Promise<UniverseItem[]> {
 }
 
 /**
+ * MEXC's last price for a symbol from the cached list only (never fetches): the reference that tells
+ * a fallback venue's same-ticker coin apart. Null when unknown or too old to be a fair comparison.
+ */
+export function cachedLastPrice(symbol: string): number | null {
+  if (!cache || Date.now() - cache.at >= STALE_OK_MS) return null;
+  return cache.items.find((i) => i.symbol === symbol)?.lastPrice ?? null;
+}
+
+/**
  * "listed" / "unlisted" against the active-contract list, or "unknown" when the list can't be
  * loaded (the route then falls back to asking MEXC directly, so an outage never blocks the drawer).
  */

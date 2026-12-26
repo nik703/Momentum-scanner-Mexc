@@ -82,7 +82,7 @@ If you reload, or your phone drops the tab, the last leaderboards come back at o
 
 ## Run it yourself
 
-Needs Node.js 20.9 or newer. To run the tests, use a version that supports `--experimental-strip-types` (22.6 or newer).
+Needs Node.js 20.9 or newer. To run the tests, use 22.15 or newer.
 
 ```bash
 npm install
@@ -92,7 +92,7 @@ npm run dev         # http://localhost:3000
 | Command | What it does |
 | --- | --- |
 | `npm run build` / `npm start` | Production build and server |
-| `npm test` | Unit tests: window metrics, alerts, flow bias, formations, request pacing, session resume |
+| `npm test` | Unit tests: window metrics, alerts, flow bias, liquidations, formations, reconnects, exchange fallback, request pacing, session resume |
 | `npm run verify` | Checks of the bias engine, liquidation parsers and data handling |
 | `npm run typecheck` | TypeScript |
 | `npm run lint` | ESLint, no warnings allowed |

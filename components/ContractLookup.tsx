@@ -23,7 +23,7 @@ export function ContractLookup({
   query: string;
   onQuery: (q: string) => void;
   onOpenContract: (symbol: string) => void;
-  /** Drawer open: search only the in-memory list and never fetch /api/symbols. */
+  /** Drawer open: fetch /api/symbols only if there is no list yet, never to refresh one. */
   focused: boolean;
   className?: string;
   /**
@@ -97,12 +97,13 @@ export function ContractLookup({
           aria-activedescendant={expanded && results.length ? `${listId}-${activeIdx}` : undefined}
           value={query}
           onChange={(e) => {
+            if (uni.status !== "ready") uni.ensure(); // keystrokes only fetch a missing list
             onQuery(e.target.value);
             setOpen(true);
             setActive(0);
           }}
           onFocus={() => {
-            if (!focused) uni.ensure(); // keystrokes never fetch; only focus does, outside focus mode
+            if (!focused || uni.status !== "ready") uni.ensure();
             setOpen(true);
           }}
           onBlur={() => setOpen(false)}

@@ -59,7 +59,7 @@ export interface VenueOptions {
   priceHint?: number | null;
   /** Gate quanto_multiplier resolver. Default: GET /futures/usdt/contracts/{contract} (server-safe). */
   gateMultiplier?: (contract: string) => Promise<number | null>;
-  /** Venues to skip without a request (e.g. blocked earlier this session in the browser). */
+  /** Venues to skip without a request (e.g. recently unreachable from the browser). */
   skip?: ReadonlySet<VenueId>;
 }
 

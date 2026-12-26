@@ -6,6 +6,7 @@ import {
   MIN1_MS,
   parseDealPush,
   parseKlinePush,
+  plausiblePrice,
   reconcileKline,
   SEC1_KEEP,
   SEC1_MS,
@@ -151,6 +152,15 @@ export interface LiveView {
   seq: number;
 }
 
+/** What a dropped connection left unknown, until a refetch fills it. */
+interface Gap {
+  /** Open time of the newest minute when the connection dropped: only partly seen, like every one after it until the reopen. */
+  minute: number;
+  /** Newest exchange time received before the drop, and the time of the reopen. */
+  from: number;
+  to: number;
+}
+
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -164,6 +174,7 @@ const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !
  * Trades from REST and WS go into one log deduplicated by trade id, so the 10S/1S charts open
  * already populated and the overlap between history and live stream never double-counts.
  * Framework-agnostic external store; snapshots are rebuilt at most every 250ms.
+ * After a dropped connection the history is fetched again and merged, to fill what the stream missed.
  * start() and stop() can be called repeatedly (React Strict Mode mounts effects twice).
  */
 export class ContractFeed {
@@ -194,6 +205,9 @@ export class ContractFeed {
   /** Minutes that came from push.kline (only these may override REST candles on (re)hydration). */
   private liveMinutes = new Set<number>();
   private mode: HistorySource | null = null;
+  /** The shared socket has been open since start(), so losing it leaves a gap. */
+  private wasOpen = false;
+  private gap: Gap | null = null;
   private tickListeners = new Set<() => void>();
   private tickSeq = 0;
   /**
@@ -207,10 +221,13 @@ export class ContractFeed {
   private clockOffset = 0;
   private clockSamples: number[] = [];
 
-  constructor(
-    readonly symbol: string,
-    private readonly seed: ContractSeed | null = null,
-  ) {
+  readonly symbol: string;
+  private readonly seed: ContractSeed | null;
+
+  // No parameter properties: the tests run with Node's type stripping, which rejects them.
+  constructor(symbol: string, seed: ContractSeed | null = null) {
+    this.symbol = symbol;
+    this.seed = seed;
     if (seed) this.cs = estimateContractSize(seed.amount24, seed.volume24, seed.lastPrice);
     this.snap = {
       symbol,
@@ -285,15 +302,41 @@ export class ContractFeed {
   start(): void {
     if (this.running) return;
     this.running = true;
+    this.wasOpen = false;
+    this.gap = null;
     void this.hydrate();
     this.offMessage = mexcSocket.addListener((m) => this.onMessage(m));
     this.offStatus = mexcSocket.onStatus((s) => {
+      this.trackConnection(s);
       if (this.snap.ws === s) return;
       this.snap = { ...this.snap, ws: s };
       this.emit();
     });
     this.flushTimer = setInterval(() => this.flush(), FLUSH_MS);
     this.scheduleSecond();
+  }
+
+  /** Notes where the stream stopped, and refetches the history once when it is back. */
+  private trackConnection(s: SocketStatus) {
+    if (s !== "open") {
+      if (!this.wasOpen) return; // never opened yet, or this drop is already noted
+      this.wasOpen = false;
+      const now = this.serverNow();
+      this.gap ??= {
+        minute: this.min1[this.min1.length - 1]?.t ?? Math.floor(now / MIN1_MS) * MIN1_MS,
+        from: this.px?.ts ?? now,
+        to: now,
+      };
+      // Their klines stopped part-way: from here on REST knows these minutes better.
+      this.liveMinutes.clear();
+      return;
+    }
+    if (this.wasOpen) return;
+    this.wasOpen = true;
+    if (!this.gap || this.snap.status === "error") return; // first open, or no such contract
+    this.gap.to = this.serverNow();
+    // Supersedes a hydrate still in flight: it may have been answered before the drop.
+    void this.hydrate(this.snap.status === "ready");
   }
 
   /**
@@ -340,8 +383,11 @@ export class ContractFeed {
    * else (502/503/429/network) goes to tier 2, the same venue cascade run from this browser, and
    * then tier 3, live-WebSocket-only mode. The drawer never ends in a blocking error for a contract
    * that may exist.
+   *
+   * `refill`: the drawer is already showing this coin, and only the gap of a dropped connection is
+   * wanted. A failure then changes nothing on screen (the next reconnect tries again).
    */
-  private async hydrate(): Promise<void> {
+  private async hydrate(refill = false): Promise<void> {
     this.abort?.abort();
     const ctrl = new AbortController();
     this.abort = ctrl;
@@ -349,23 +395,28 @@ export class ContractFeed {
     let res: Response | null = null;
     let body: unknown = null;
     try {
-      res = await fetch(`/api/contract/${encodeURIComponent(this.symbol)}`, { signal: ctrl.signal });
+      // ?tf=1m is the same answer under its own CDN key: the plain URL can still be cached from before the drop.
+      res = await fetch(`/api/contract/${encodeURIComponent(this.symbol)}${this.gap ? "?tf=1m" : ""}`, { signal: ctrl.signal });
       body = await res.json().catch(() => null);
     } catch {
       res = null; // network error / timeout -> fallback below
     } finally {
       clearTimeout(timeout);
     }
-    if (!this.running || (ctrl.signal.aborted && res !== null)) return;
+    if (!this.running || this.abort !== ctrl) return; // stopped, or superseded by a newer hydrate
 
     if (res && (res.status === 400 || res.status === 404)) {
+      if (refill) return;
       const msg = isObj(body) && typeof body.error === "string" ? (body as unknown as ApiError) : null;
       this.fail({ status: res.status, message: msg ? `${msg.error}${msg.detail ? `: ${msg.detail}` : ""}` : `HTTP ${res.status}` });
       return;
     }
     if (res?.ok && isObj(body) && Array.isArray(body.klines) && isObj(body.ticker)) {
-      this.accept(body as unknown as ContractDetail);
-      return;
+      const detail = body as unknown as ContractDetail;
+      if (this.sameCoin(detail)) {
+        this.accept(detail);
+        return;
+      }
     }
     // Tier 2: browser-side venue cascade, skipping venues the server already found don't list it.
     const serverUnlisted =
@@ -375,17 +426,28 @@ export class ContractFeed {
           )
         : [];
     if (serverUnlisted.length === VENUES.size) {
-      this.goLive(); // every venue answered "not listed": nothing the browser can add
+      if (!refill) this.goLive(); // every venue answered "not listed": nothing the browser can add
       return;
     }
-    const fb = await fetchContractInBrowser(this.symbol, this.seed?.lastPrice ?? null, serverUnlisted).catch(() => null);
-    if (!this.running) return;
+    const fb = await fetchContractInBrowser(this.symbol, this.mexcPrice(), serverUnlisted).catch(() => null);
+    if (!this.running || this.abort !== ctrl) return;
     if (fb?.detail) {
       this.accept(fb.detail);
       return;
     }
     // Tier 3: live MEXC WebSocket only.
-    this.goLive();
+    if (!refill) this.goLive();
+  }
+
+  /** MEXC's own price for this contract: the live one, else the main page's. Null when neither is known. */
+  private mexcPrice(): number | null {
+    return this.px?.price ?? this.seed?.lastPrice ?? null;
+  }
+
+  /** Another venue can list a different coin under this ticker. MEXC's own history is never doubted. */
+  private sameCoin(d: ContractDetail): boolean {
+    if ((d.source ?? "MEXC") === "MEXC") return true;
+    return plausiblePrice(d.klines[d.klines.length - 1]?.close ?? d.ticker.lastPrice, this.mexcPrice());
   }
 
   private seedTicker(): ContractTicker | null {
@@ -408,10 +470,19 @@ export class ContractFeed {
 
   private accept(detail: ContractDetail) {
     const source = detail.source ?? "MEXC";
+    const gap = this.gap;
+    if (this.wasOpen) this.gap = null; // still disconnected: the reopen fetches again
+    // Another venue's history only fills the gap: what MEXC streamed around it stays, and so does the
+    // source on display when that is MEXC.
+    if (gap && this.cs && source !== "MEXC" && this.snap.status === "ready") {
+      if (this.mode !== "MEXC") this.mode = source;
+      this.applyDetail({ ...(detail.volumeUnit === "base" ? inContracts(detail, this.cs) : detail), source }, gap);
+      return;
+    }
     this.mode = source;
     if ((detail.volumeUnit ?? "contracts") === "contracts") {
       if (detail.contractSize) this.cs = detail.contractSize;
-      this.applyDetail({ ...detail, source });
+      this.applyDetail({ ...detail, source }, gap);
       return;
     }
     // Base-coin history from another venue: show the header now, merge candles/trades once MEXC's
@@ -438,14 +509,7 @@ export class ContractFeed {
     if (!d || !this.running) return;
     const cs = this.cs ?? 1;
     this.provisional = this.cs === null;
-    this.applyDetail({
-      ...d,
-      volumeUnit: "contracts",
-      contractSize: cs,
-      klines: d.klines.map((k) => ({ ...k, vol: k.vol / cs })),
-      trades: d.trades.map((t) => ({ ...t, vol: t.vol / cs })),
-      ticker: { ...d.ticker, volume24: d.ticker.volume24 / cs },
-    });
+    this.applyDetail(inContracts(d, cs));
   }
 
   /** Tier 3: no REST history anywhere. Start ready, with an empty chart that the live stream fills. */
@@ -526,13 +590,51 @@ export class ContractFeed {
     this.emit();
   }
 
-  private applyDetail(detail: ContractDetail) {
+  /**
+   * REST minutes merged with the buffered ones after a dropped connection. REST has the missing
+   * minutes and the complete version of those the drop cut short. Kept from the buffer: minutes REST
+   * lacks, what the stream added to the newest one, and, against another venue's history (`venue`),
+   * every minute MEXC streamed in full.
+   */
+  private fillMinutes(rest: Candle[], gap: Gap, venue: boolean): Candle[] {
+    const byT = new Map(rest.map((c) => [c.t, c]));
+    const lastRest = rest[rest.length - 1]?.t ?? 0;
+    const reopened = this.min1.find((c) => c.t > gap.minute);
+    const closeBefore = (t: number) => [...byT.values()].reduce<Candle | null>((b, x) => (x.t < t && x.t > (b?.t ?? 0) ? x : b), null)?.c;
+    for (const c of this.min1) {
+      const r = byT.get(c.t);
+      const streamed = this.liveMinutes.has(c.t);
+      // The first minute after the gap opened at the close from before it: re-anchored to its real neighbour.
+      const own = c === reopened ? reanchor(c, r?.o ?? closeBefore(c.t) ?? c.o) : c;
+      if (!r || (venue && (c.t < gap.minute || streamed))) byT.set(c.t, own);
+      else if (c.t === lastRest) {
+        const close = streamed ? own.c : r.c;
+        byT.set(c.t, { t: c.t, o: r.o, h: Math.max(r.h, own.h), l: Math.min(r.l, own.l), c: close, v: Math.max(r.v, own.v), a: Math.max(r.a, own.a) });
+      }
+    }
+    return [...byT.values()].sort((a, b) => a.t - b.t).slice(-MIN1_KEEP);
+  }
+
+  /** REST trades to merge after a dropped connection: only ones the stream can't have delivered already. */
+  private missedTrades(history: Trade[], gap: Gap, venue: boolean): Trade[] {
+    // Another venue's trades stand in for MEXC's only while there were none.
+    if (venue) return history.filter((t) => t.t > gap.from && t.t < gap.to);
+    // Trades older than a full log are already in the aggregates. Pushes without an id are matched by content.
+    const oldest = this.compacted.size ? (this.tradeLog[0]?.t ?? 0) : 0;
+    const key = (t: Trade) => `${t.t}:${t.p}:${t.v}:${t.T}`;
+    const anonymous = new Set(this.tradeLog.filter((t) => !t.id).map(key));
+    return history.filter((t) => t.t >= oldest && !anonymous.has(key(t)));
+  }
+
+  private applyDetail(detail: ContractDetail, gap: Gap | null = null) {
+    const venue = (detail.source ?? "MEXC") !== "MEXC";
     // REST is the base. Live Min1 candles newer than it are merged back on top: any for a later
     // minute (push.kline or built from live trades), and a push.kline for the same last minute.
     const live = this.min1;
-    const base = detail.klines.map(fromContractKline);
+    let base = detail.klines.map(fromContractKline);
     const lastBase = base[base.length - 1]?.t ?? 0;
-    for (const c of live) if (c.t > lastBase || (c.t === lastBase && this.liveMinutes.has(c.t))) mergeMin1(base, c);
+    if (gap) base = this.fillMinutes(base, gap, venue);
+    else for (const c of live) if (c.t > lastBase || (c.t === lastBase && this.liveMinutes.has(c.t))) mergeMin1(base, c);
     this.min1 = base;
 
     // REST trade history + any live trades received before hydration -> one deduplicated log,
@@ -547,7 +649,7 @@ export class ContractFeed {
     }));
     const merged: Trade[] = [];
     const ids = new Set<string>();
-    for (const t of [...history, ...this.tradeLog]) {
+    for (const t of [...(gap ? this.missedTrades(history, gap, venue) : history), ...this.tradeLog]) {
       if (t.id) {
         if (ids.has(t.id)) continue;
         ids.add(t.id);
@@ -558,6 +660,7 @@ export class ContractFeed {
     for (const t of merged.slice(0, Math.max(0, merged.length - MAX_DEALS))) this.compacted.add(t);
     this.tradeLog = merged.slice(-MAX_DEALS);
     this.tradeIds = new Set(this.tradeLog.flatMap((t) => (t.id ? [t.id] : [])));
+    const [old10, old1] = [this.sec10.series, this.sec1.series];
     this.sec10 = new TradeCandleBuilder(SEC10_MS, SEC10_KEEP, detail.contractSize);
     this.sec1 = new TradeCandleBuilder(SEC1_MS, SEC1_KEEP, detail.contractSize);
     const seed = merged[0]?.p ?? base[base.length - 1]?.c ?? detail.ticker.lastPrice;
@@ -569,7 +672,7 @@ export class ContractFeed {
     }
     // MEXC's own REST answer can be newer than the stream's last tick (another venue's prices and
     // clock are not MEXC's, so fallback history never moves the live price).
-    if ((detail.source ?? "MEXC") === "MEXC") {
+    if (!venue) {
       const rt = detail.ticker;
       const rts = normalizeTimestampMs(rt.timestamp);
       if (rt.lastPrice > 0 && saneTs(rts)) this.offerPrice(rt.lastPrice, rts);
@@ -580,15 +683,20 @@ export class ContractFeed {
     const now = this.serverNow();
     this.sec10.advance(now);
     this.sec1.advance(now);
+    if (gap) {
+      this.sec10.prepend(old10);
+      this.sec1.prepend(old1);
+    }
 
     this.ticker = { ...detail.ticker, ...(this.ticker ?? {}) };
     this.syncTickerPrice();
+    const shown = gap && venue && this.mode === "MEXC" && this.snap.detail ? this.snap.detail : detail;
     this.snap = {
       ...this.snap,
       status: "ready",
       error: null,
-      source: detail.source ?? "MEXC",
-      detail,
+      source: shown.source ?? "MEXC",
+      detail: shown,
       ticker: this.ticker,
       min1: this.min1.slice(),
       sec10: this.sec10.series.slice(),
@@ -820,6 +928,23 @@ export class ContractFeed {
     };
     this.emit();
   }
+}
+
+/** Base-coin quantities as MEXC contracts of size `cs`. */
+function inContracts(d: ContractDetail, cs: number): ContractDetail {
+  return {
+    ...d,
+    volumeUnit: "contracts",
+    contractSize: cs,
+    klines: d.klines.map((k) => ({ ...k, vol: k.vol / cs })),
+    trades: d.trades.map((t) => ({ ...t, vol: t.vol / cs })),
+    ticker: { ...d.ticker, volume24: d.ticker.volume24 / cs },
+  };
+}
+
+/** A candle moved to a new open `o`. Its old open doesn't count as a high or low it traded at. */
+function reanchor(c: Candle, o: number): Candle {
+  return { ...c, o, h: Math.max(o, c.c, c.h > c.o ? c.h : 0), l: Math.min(o, c.c, c.l < c.o ? c.l : Infinity) };
 }
 
 const EMPTY_TICKER: ContractTicker = {

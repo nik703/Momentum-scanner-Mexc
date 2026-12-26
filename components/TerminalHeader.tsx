@@ -38,7 +38,7 @@ interface Props {
   onTheme: (t: Theme) => void;
   onTestPing: () => void;
   onOpenContract: (symbol: string) => void;
-  /** Single-coin focus mode (drawer open): the lookup never hits the network. */
+  /** Single-coin focus mode (drawer open): the lookup doesn't refresh a list it already has. */
   focused: boolean;
 }
 

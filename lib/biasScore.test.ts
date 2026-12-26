@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { calculateBiasScore, type BiasDeal } from "./biasScore.ts";
 import { CHART_TF_MS, CHART_TIMEFRAMES, type ChartTf } from "./timeframes.ts";
+import { mergeLiqEvents } from "./liqBuckets.ts";
+import type { LiqEvent } from "./liquidations.ts";
 import type { Candle } from "./types.ts";
 
 const END = Date.UTC(2026, 11, 24);
@@ -37,4 +39,14 @@ test("10s and 1s take flow from trades inside their own window", () => {
   assert.ok(s1.cvdScore < 0);
   assert.equal(s10.breakdown.dealsUsed, 12);
   assert.ok(s10.cvdScore > 0);
+});
+
+test("a liquidation in both the rolling window and the tape counts once", () => {
+  const e = { id: "x", side: "LONG", usd: 5_000, price: 100, ts: END - 60_000 } as LiqEvent;
+  const run = (liqEvents: LiqEvent[]) =>
+    calculateBiasScore({ timeframe: "5m", candles: series("1m", 0), tfCandles: series("5m", 0), deals: [], latestPrice: 100, ...liq, liqEvents });
+  const once = run([e]);
+  assert.notEqual(once.breakdown.rawLiq, 0);
+  assert.deepEqual(run(mergeLiqEvents([e], [e])), once);
+  assert.notEqual(run([e, e]).breakdown.rawLiq, once.breakdown.rawLiq);
 });

@@ -22,6 +22,7 @@ import { calculateBiasScore, type BiasDeal, type BiasLiq, type BiasResult } from
 import { averageTrueRange, detectChartFormation, type Formation } from "@/lib/formations";
 import { CHART_TF_MS, CHART_TIMEFRAMES, isSubMinute, tfLabel, type ChartTf } from "@/lib/timeframes";
 import type { ContractFeed, ContractSeed, ContractSnapshot } from "@/lib/contractFeed";
+import { mergeLiqEvents } from "@/lib/liqBuckets";
 import type { Trade } from "@/lib/candles";
 import type { Candle } from "@/lib/types";
 import { fmtPct, fmtUsd1, makePriceFormatter } from "@/lib/format";
@@ -216,10 +217,6 @@ function PriceStrip({
   );
 }
 
-/**
- * Contract Inspection Drawer: a 520px right slide-over below the top bar on desktop, and a
- * full-screen sheet on mobile. It is not modal: the scanner and its Top 10 alerts keep running.
- */
 const HIST_TITLE: Record<HistorySource, string> = {
   MEXC: "Chart history from MEXC REST; live updates from the MEXC WebSocket",
   BYBIT: "MEXC REST unavailable: chart history (60m candles, recent trades) from Bybit; live updates from the MEXC WebSocket",
@@ -362,6 +359,11 @@ function DrawerLoadingLine({ symbol, status }: { symbol: string; status: Contrac
   );
 }
 
+/**
+ * Contract Inspection Drawer: a 520px right slide-over below the top bar on desktop, and a
+ * full-screen sheet on mobile. It is not modal, but the scanner and its Top 10 alerts are on hold
+ * while a coin is open.
+ */
 export function ContractDrawer({
   symbol,
   seed = null,
@@ -523,8 +525,8 @@ function InspectorBody({
   );
   const tfCandles =
     tf === "1m" ? feed.min1 : tf === "10s" ? feed.sec10 : tf === "1s" ? feed.sec1 : (tfData.series?.candles ?? EMPTY_CANDLES);
-  // Rolling 15m window + session tape (the bucketing dedupes by id). Stable between flushes.
-  const liqEvents = useMemo(() => [...liqs.windowEvents, ...liqs.tape], [liqs.windowEvents, liqs.tape]);
+  // Rolling 15m window + session tape, each event once (the two overlap). Stable between flushes.
+  const liqEvents = useMemo(() => mergeLiqEvents(liqs.windowEvents, liqs.tape), [liqs.windowEvents, liqs.tape]);
 
   // Flow bias + formation: math runs on its own 250ms cadence, never inside a frame or a render.
   // Both follow the selected timeframe.

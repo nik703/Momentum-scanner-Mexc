@@ -9,13 +9,39 @@ import type { ContractDetail } from "./types.ts";
  * (502/503/network). Runs the same Bybit -> Binance -> OKX -> Gate.io waterfall as the server, but
  * from the user's own connection, which venues that refuse datacenter or US IPs usually accept.
  *
- * A venue that fails at the network level (CORS-less 403/451, offline) is skipped for the rest of
- * the session, so a geo-blocked user doesn't hit it (and log a console error) on every coin.
+ * A venue that fails at the network level (CORS-less 403/451, timeout) is skipped for a few minutes,
+ * so a geo-blocked user doesn't hit it (and log a console error) on every coin, while one lost to a
+ * brief outage comes back by itself. Failures while the device is offline don't count against it.
  */
 const TIMEOUT_MS = 5_000;
-const blockedThisSession = new Set<VenueId>();
+const UNREACHABLE_COOLDOWN_MS = 5 * 60_000;
+/** Venue -> when it may be tried again. */
+const skipUntil = new Map<VenueId, number>();
 
-const browserFetchJson: FetchJson = async (url) => {
+function venuesToSkip(serverUnlisted: readonly VenueId[]): Set<VenueId> {
+  const now = Date.now();
+  return new Set([...[...skipUntil].filter(([, until]) => now < until).map(([v]) => v), ...serverUnlisted]);
+}
+
+function noteUnreachable(attempts: readonly Attempt[]): void {
+  for (const a of attempts) {
+    if (a.outcome === "error" && a.source !== "LIVE" && a.source !== "MEXC" && /unreachable|fetch|network|timed out|Failed/i.test(a.detail ?? "")) {
+      skipUntil.set(a.source, Date.now() + UNREACHABLE_COOLDOWN_MS);
+    }
+  }
+}
+
+/** Relabels a failure that happened while offline (checked right then), so noteUnreachable ignores it. */
+async function blameDevice<T>(p: Promise<T>): Promise<T> {
+  try {
+    return await p;
+  } catch (e) {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) throw new Error("device offline");
+    throw e;
+  }
+}
+
+const fetchJson: FetchJson = async (url) => {
   const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS), credentials: "omit", referrerPolicy: "no-referrer" });
   const text = await res.text();
   let body: unknown = null;
@@ -26,6 +52,10 @@ const browserFetchJson: FetchJson = async (url) => {
   }
   return { status: res.status, body };
 };
+const browserFetchJson: FetchJson = (url) => blameDevice(fetchJson(url));
+
+/** Gate's per-contract 404 has no CORS header; the cached full contract list answers "listed?" cleanly. */
+const browserGateMultiplier = (contract: string) => blameDevice(loadGateMultiplier(contract.replace(/_USDT$/, "")));
 
 export interface ClientFallbackResult {
   detail: ContractDetail | null;
@@ -44,15 +74,10 @@ export async function fetchContractInBrowser(
   const { history, attempts } = await fetchVenueHistory(symbol, {
     fetchJson: browserFetchJson,
     priceHint,
-    skip: new Set([...blockedThisSession, ...serverUnlisted]),
-    // Gate's per-contract 404 has no CORS header; the cached full contract list answers "listed?" cleanly.
-    gateMultiplier: (contract) => loadGateMultiplier(contract.replace(/_USDT$/, "")),
+    skip: venuesToSkip(serverUnlisted),
+    gateMultiplier: browserGateMultiplier,
   });
-  for (const a of attempts) {
-    if (a.outcome === "error" && a.source !== "LIVE" && a.source !== "MEXC" && /unreachable|fetch|network|timed out|Failed/i.test(a.detail ?? "")) {
-      blockedThisSession.add(a.source);
-    }
-  }
+  noteUnreachable(attempts);
   if (!history) return { detail: null, attempts };
   return {
     detail: {
@@ -71,12 +96,12 @@ export async function fetchContractInBrowser(
   };
 }
 
-/** Test hook: forget session blocks. */
+/** Test hook: forget cooldowns. */
 export function resetClientFallbackBlocks(): void {
-  blockedThisSession.clear();
+  skipUntil.clear();
 }
 
-/** Browser-side candles for one bias timeframe (same venue waterfall and session blocks). */
+/** Browser-side candles for one bias timeframe (same venue waterfall and cooldowns). */
 export async function fetchKlinesInBrowser(
   symbol: string,
   tf: BiasTimeframe,
@@ -86,13 +111,9 @@ export async function fetchKlinesInBrowser(
   const r = await fetchVenueKlines(symbol, tf, {
     fetchJson: browserFetchJson,
     priceHint,
-    skip: new Set([...blockedThisSession, ...serverUnlisted]),
-    gateMultiplier: (contract) => loadGateMultiplier(contract.replace(/_USDT$/, "")),
+    skip: venuesToSkip(serverUnlisted),
+    gateMultiplier: browserGateMultiplier,
   });
-  for (const a of r.attempts) {
-    if (a.outcome === "error" && a.source !== "LIVE" && a.source !== "MEXC" && /unreachable|fetch|network|timed out|Failed/i.test(a.detail ?? "")) {
-      blockedThisSession.add(a.source);
-    }
-  }
+  noteUnreachable(r.attempts);
   return r;
 }

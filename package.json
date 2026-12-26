@@ -1,6 +1,6 @@
 {
   "name": "mexc-momentum-scanner",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -12,7 +12,7 @@
     "verify": "tsx scripts/verify-features.ts"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.9"
   },
   "dependencies": {
     "@vercel/analytics": "^2.0.1",

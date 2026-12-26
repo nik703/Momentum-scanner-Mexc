@@ -3,9 +3,13 @@ import { fetchContractDetail, fetchContractKlines, MexcError } from "../mexc.ts"
 import type { BiasTimeframe } from "../timeframes.ts";
 import { baseAsset } from "../symbol.ts";
 import type { ContractDetail, ContractKline, ContractTicker, ContractTrade, HistorySource } from "../types.ts";
+import { cachedLastPrice } from "./universe.ts";
 import { fetchJsonStatus, UpstreamError } from "./upstream.ts";
 
-/** MEXC REST gets a tight budget: a 403 or a stall fails over instead of making the user wait. */
+/**
+ * Per MEXC attempt, kept tight so a stall fails over soon. getJsonRetry (lib/mexc.ts) retries once
+ * (never a 403/451) and candle requests also wait for a pacer slot, so MEXC can take over twice this.
+ */
 export const MEXC_TIMEOUT_MS = 3_500;
 /** Per fallback-venue request. */
 export const VENUE_TIMEOUT_MS = 3_500;
@@ -27,10 +31,13 @@ export interface ContractWithFallback {
 export interface FallbackOptions {
   fetchJson?: FetchJson;
   venues?: readonly VenueId[];
-  /** Last known MEXC price (scanner snapshot), guards against same-ticker different assets. */
+  /** MEXC price that guards against same-ticker different assets. Default: the cached universe list; null = no check. */
   priceHint?: number | null;
   mexc?: (symbol: string) => Promise<ContractDetail>;
 }
+
+/** Read only once MEXC has failed, so it is as recent as the server has. */
+const referencePrice = (symbol: string, opts: FallbackOptions) => (opts.priceHint === undefined ? cachedLastPrice(symbol) : opts.priceHint);
 
 /**
  * MEXC first; on any MEXC failure other than a definitive "contract does not exist" (1001), the
@@ -59,7 +66,7 @@ export async function fetchContractWithFallback(symbol: string, opts: FallbackOp
   const { history, attempts: venueAttempts } = await fetchVenueHistory(symbol, {
     fetchJson,
     venues: opts.venues,
-    priceHint: opts.priceHint,
+    priceHint: referencePrice(symbol, opts),
   });
   attempts.push(...venueAttempts);
   if (!history) return { symbol, source: "LIVE", candles: [], deals: [], ticker: null, detail: null, attempts };
@@ -119,7 +126,7 @@ export async function fetchKlinesWithFallback(
   }
   const fetchJson: FetchJson =
     opts.fetchJson ?? ((url) => fetchJsonStatus(url, { timeoutMs: VENUE_TIMEOUT_MS, signal: deadline, label: new URL(url).host }));
-  const { klines, attempts: venueAttempts } = await fetchVenueKlines(symbol, tf, { fetchJson, venues: opts.venues, priceHint: opts.priceHint });
+  const { klines, attempts: venueAttempts } = await fetchVenueKlines(symbol, tf, { fetchJson, venues: opts.venues, priceHint: referencePrice(symbol, opts) });
   attempts.push(...venueAttempts);
   if (!klines) return { symbol, tf, source: "LIVE", volumeUnit: "base", klines: [], attempts };
   return { symbol, tf, source: klines.source, volumeUnit: "base", klines: klines.candles, attempts };

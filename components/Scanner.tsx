@@ -1,13 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useScanner } from "@/hooks/useScanner";
 import { migrateLegacyAudio, migrateLegacyLeaderboardLimit, useAudioVolume, useLeaderboardLimit } from "@/hooks/useAppSettings";
 import { prefetchUniverse, universeItem } from "@/hooks/useContractUniverse";
 import type { ContractSeed } from "@/lib/contractFeed";
 import { useLeaderboardAlerts } from "@/hooks/useLeaderboardAlerts";
 import { usePersistentState } from "@/hooks/usePersistentState";
-import { playLeaderboardPing, unlockAudio } from "@/lib/audio";
+import { isAudioUnlocked, onAudioState, playLeaderboardPing, unlockAudio } from "@/lib/audio";
 import { loadCoin, onLeave, saveCoin } from "@/lib/resume";
 import { TIMEFRAMES, type ScannerRow, type Timeframe } from "@/lib/types";
 import { ContractDrawer } from "./ContractDrawer";
@@ -94,12 +94,14 @@ export function Scanner() {
   if (!inspect && frozen) setFrozen(null);
   const board: BoardInputs = frozen ?? current;
 
-  // Lookup list: fetched once, after the first scanner bootstrap, never while focused.
+  // Lookup list: prefetched after the first scanner bootstrap, but not while focused (a coin restored
+  // on load): the drawer's lookup then fetches it when used.
   const hydrated = snap.bootstrapAt !== null;
   useEffect(() => {
     if (hydrated && !inspect) prefetchUniverse();
   }, [hydrated, inspect]);
-  const [audioReady, setAudioReady] = useState(false);
+  // The real audio state, whichever control unlocked it (first gesture, unmute, slider, Test).
+  const audioReady = useSyncExternalStore(onAudioState, isAudioUnlocked, () => false);
 
   // The head script already set data-theme before first paint, so skip the first run.
   const themeMounted = useRef(false);
@@ -112,12 +114,13 @@ export function Scanner() {
   }, [theme]);
   const toggleTheme = useCallback(() => setTheme(theme === "dark" ? "light" : "dark"), [theme, setTheme]);
 
-  // Browsers only start audio after a user gesture. If the volume is above 0, unlock audio on the first gesture.
+  // Browsers only start audio after a user gesture. If the volume is above 0, unlock audio on the first
+  // gesture that works (not every key or touch counts as one).
   useEffect(() => {
     if (volume <= 0 || audioReady) return;
-    const unlock = () => void unlockAudio().then(setAudioReady);
-    window.addEventListener("pointerdown", unlock, { once: true });
-    window.addEventListener("keydown", unlock, { once: true });
+    const unlock = () => void unlockAudio();
+    window.addEventListener("pointerdown", unlock);
+    window.addEventListener("keydown", unlock);
     return () => {
       window.removeEventListener("pointerdown", unlock);
       window.removeEventListener("keydown", unlock);
@@ -126,7 +129,7 @@ export function Scanner() {
 
   // Test plays at the current volume, or at the remembered level while muted.
   const onTestPing = useCallback(async () => {
-    setAudioReady(await unlockAudio());
+    await unlockAudio();
     playLeaderboardPing(auditionVolume);
   }, [auditionVolume]);
 

@@ -24,7 +24,7 @@ import {
   resolveOffset,
   zoomBars,
 } from "@/lib/chartViewport";
-import { buildDisplayCandles } from "@/lib/candles";
+import { buildDisplayCandles, gridPhase } from "@/lib/candles";
 import { bucketLiquidations, liqBarLayout, TF_BUCKET_MS, type LiqBucket } from "@/lib/liqBuckets";
 import type { LiveView } from "@/lib/contractFeed";
 import type { LiqEvent } from "@/lib/liquidations";
@@ -495,7 +495,7 @@ function paintChart(
       ctx.fillText(fmtTime(candles[i].t, timeframe, intervalMs), xx, plotH + TIME_H / 2 + 1);
     }
 
-    // Volume label: two short lines so it always fits inside the 58px axis
+    // Volume label: two short lines so it always fits inside the axis (48-96px)
     ctx.textAlign = "left";
     ctx.fillText("VOL", axisX + 5, priceH + GAP + 8);
     ctx.fillText(vmax > 0 ? (useTurnover ? fmtUsd(vmax) : `${compactNum(vmax)} ct`) : "—", axisX + 5, priceH + GAP + 20);
@@ -701,7 +701,7 @@ export function MicroChart({
   smooth?: boolean;
   /** Draw liquidation bars over the volume bars (setting lives in the drawer's cog). */
   liqOverlay?: boolean;
-  /** Cross-exchange liquidation events for this coin (rolling window + session tape; duplicates are fine). */
+  /** Cross-exchange liquidation events for this coin (rolling window + session tape). */
   liquidations?: readonly LiqEvent[];
   /**
    * Live feed fast path. When given, the canvas reads the feed's own 1M / 10S / 1S buffers and
@@ -727,10 +727,12 @@ export function MicroChart({
   });
   // Smoothing targets the fast trade-built charts. 1M and bias-timeframe candles are exchange OHLC and stay raw.
   const smoothActive = smooth && (timeframe === "10S" || timeframe === "1S");
-  // Liquidations summed per candle bucket, using the same floor as this timeframe's candles.
+  // Liquidations summed per candle bucket, on the candles' own grid (weekly ones open on Monday).
+  const bucketMs = bucketMsFor(timeframe, tfIntervalMs);
+  const bucketPhase = candles.length ? gridPhase(candles[candles.length - 1].t, bucketMs) : 0;
   const liqByBucket = useMemo(
-    () => (liqOverlay && liquidations?.length ? bucketLiquidations(liquidations, bucketMsFor(timeframe, tfIntervalMs)) : null),
-    [liqOverlay, liquidations, timeframe, tfIntervalMs],
+    () => (liqOverlay && liquidations?.length ? bucketLiquidations(liquidations, bucketMs, bucketPhase) : null),
+    [liqOverlay, liquidations, bucketMs, bucketPhase],
   );
 
   // ---- derived viewport (render scope: plain values, no refs) ----
@@ -1121,7 +1123,7 @@ export function MicroChart({
           data-bg-price={bgPrice ? "on" : "off"}
           data-liq-overlay={liqOverlay ? "on" : "off"}
           data-smooth={smoothActive ? "on" : "off"}
-          data-tf-interval={timeframe === "TF" ? tfIntervalMs : bucketMsFor(timeframe, tfIntervalMs)}
+          data-tf-interval={bucketMs}
           role="img"
           aria-label={`${chartTfLabel(timeframe, tfIntervalMs)} candlestick chart, ${n} candles, ${visibleBars} visible${rightOffset ? `, ${rightOffset} bars back` : ", following live"}`}
           onPointerDown={onPointerDown}

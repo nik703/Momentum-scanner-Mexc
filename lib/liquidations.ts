@@ -72,7 +72,8 @@ export function instrumentBase(code: string): string {
 }
 
 /* ------------------------------------------------------------------ */
-/* Binance USDⓈ-M: wss://fstream.binance.com/ws/!forceOrder@arr        */
+/* Binance USDⓈ-M: per-symbol {symbol}@forceOrder combined streams     */
+/* (binanceUrl in liqSources.ts), each event wrapped in {"stream","data"}. */
 /* {"e":"forceOrder","E":..,"o":{"s":"BTCUSDT","S":"SELL","q":"0.014","p":"9910","ap":"9910","T":..}} */
 /* o.S is the liquidation ORDER side: SELL closes a long -> LONG LIQ.   */
 /* ------------------------------------------------------------------ */
@@ -297,7 +298,9 @@ export function parseGateLiquidation(raw: unknown, base: string, quantoMultiplie
 /* {"feed":"trade","product_id":"PF_XBTUSD","uid":"..","side":"sell","type":"liquidation",          */
 /*  "seq":1,"time":1795983938030,"qty":0.37,"price":60272.0}                                        */
 /* Only type "liquidation" is kept. side is the TAKER side, and the liquidated account is the taker,  */
-/* so sell -> LONG LIQ. PF_ qty is in the base coin. trade_snapshot carries the same rows in `trades`. */
+/* so sell -> LONG LIQ. PF_ qty is in the base coin. */
+/* trade_snapshot (recent trades, sent on every subscribe, so on reconnects too) is not replayed:    */
+/* those liquidations happened before the coin was opened or while disconnected.                     */
 /* ------------------------------------------------------------------ */
 export function krakenProduct(base: string): string {
   return `PF_${base === "BTC" ? "XBT" : base}USD`;
@@ -305,21 +308,15 @@ export function krakenProduct(base: string): string {
 
 export function parseKrakenLiquidation(raw: unknown, base: string): LiqEvent[] {
   const msg = parse(raw);
-  if (!isObj(msg)) return [];
-  const rows = msg.feed === "trade" ? [msg] : msg.feed === "trade_snapshot" && Array.isArray(msg.trades) ? msg.trades : [];
-  const out: LiqEvent[] = [];
-  for (const d of rows) {
-    if (!isObj(d) || d.type !== "liquidation") continue;
-    const p = str(d.product_id);
-    if (!p || instrumentBase(p) !== base) continue;
-    const side = d.side === "sell" ? "LONG" : d.side === "buy" ? "SHORT" : null;
-    const price = priceNum(d.price);
-    const qty = qtyNum(d.qty);
-    if (!side || !price || !qty) continue;
-    const e = event("KRK", side, p, qty * price, price, [d.time], str(d.uid) ?? `${str(d.time)}:${qty}`);
-    if (e) out.push(e);
-  }
-  return out;
+  if (!isObj(msg) || msg.feed !== "trade" || msg.type !== "liquidation") return [];
+  const p = str(msg.product_id);
+  if (!p || instrumentBase(p) !== base) return [];
+  const side = msg.side === "sell" ? "LONG" : msg.side === "buy" ? "SHORT" : null;
+  const price = priceNum(msg.price);
+  const qty = qtyNum(msg.qty);
+  if (!side || !price || !qty) return [];
+  const e = event("KRK", side, p, qty * price, price, [msg.time], str(msg.uid) ?? `${str(msg.time)}:${qty}`);
+  return e ? [e] : [];
 }
 
 /* ------------------------------------------------------------------ */

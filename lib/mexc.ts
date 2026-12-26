@@ -165,10 +165,6 @@ interface RawContractInfo {
 
 const num = (v: unknown, fallback = 0): number => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
 
-/**
- * Ticker + 60×Min1 klines (+ contract detail for contract size), fetched in parallel.
- * Throws MexcError; `.notFound` is true when the contract does not exist.
- */
 /** getJson with one short retry for transient failures. A definitive "not found" is never retried. */
 async function getJsonRetry<T>(url: string, timeoutMs: number): Promise<T> {
   // Candles share one paced queue, in which an opened coin goes first.
@@ -276,6 +272,10 @@ export async function fetchContractKlines(symbol: string, tf: BiasTimeframe, tim
   return toTimeframe(parseMexcKlines(raw, limit), tf, v);
 }
 
+/**
+ * Ticker + 60×Min1 klines (+ recent trades, and contract detail for contract size), fetched in parallel.
+ * Throws MexcError / UpstreamError; `.notFound` is true when the contract does not exist.
+ */
 export async function fetchContractDetail(symbol: string, timeoutMs = UPSTREAM_TIMEOUT_MS): Promise<ContractDetail> {
   const q = encodeURIComponent(symbol);
   // All legs run in parallel. Trades are optional: a failure or empty list falls back to [].

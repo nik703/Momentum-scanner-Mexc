@@ -11,11 +11,10 @@ import { contractListing } from "@/lib/server/universe";
 import { isContractSymbol } from "@/lib/symbol";
 import { isShortTimeframe, parseTimeframeQuery, type BiasTimeframe } from "@/lib/timeframes";
 
+// The region is set in vercel.json (fra1, Frankfurt) rather than the US default: Binance Futures and
+// Bybit refuse US IPs (HTTP 451 / CloudFront 403).
+
 export const runtime = "nodejs";
-/**
- * Run upstream requests from European edge regions (Stockholm, Frankfurt, London) rather than the
- * US default: Binance Futures and Bybit refuse US IPs (HTTP 451 / CloudFront 403).
- */
 export const dynamic = "force-dynamic";
 export const maxDuration = 15;
 
@@ -75,8 +74,8 @@ const CACHE_TF_LONG = "public, s-maxage=30, stale-while-revalidate=60";
  * that MEXC doesn't list get a 404 from a cached allowlist, so random-symbol enumeration and
  * `?cb=` cache-busting can't be turned into upstream traffic.
  *
- * Availability: MEXC REST first (3.5s budget); if it fails (e.g. HTTP 403 from a datacenter IP),
- * the same history from Bybit -> Binance -> OKX -> Gate.io, tagged with `source`. If no venue has
+ * Availability: MEXC REST first (3.5s per attempt, one retry, plus any wait for a pacer slot); if it
+ * fails (e.g. HTTP 403 from a datacenter IP), the same history from Bybit -> Binance -> OKX -> Gate.io, tagged with `source`. If no venue has
  * it, 503 { live: true }: the browser then tries the venues itself and finally runs the drawer off
  * the live MEXC WebSocket alone.
  */
