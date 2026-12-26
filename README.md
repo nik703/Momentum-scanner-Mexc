@@ -4,11 +4,11 @@ A real-time scanner for **MEXC USDT-M perpetual futures**. It ranks the biggest 
 
 **Live:** https://momentum-scanner-mexc.vercel.app
 
-- No accounts, API keys, database or environment variables.
+- No accounts, API keys, database or environment variables to set up.
 - Prices stream from MEXC straight to your browser.
 - Built with Next.js, React, TypeScript and Tailwind. The chart is hand-drawn on `<canvas>`, with no chart library.
 
-**Contents:** [Using it](#using-it) · [Run it yourself](#run-it-yourself) · [How it works](#how-it-works) · [How the numbers are calculated](#how-the-numbers-are-calculated) · [Liquidation sources](#liquidation-sources) · [When MEXC's REST API is blocked](#when-mexcs-rest-api-is-blocked) · [Security](#security) · [Code map](#code-map)
+**Contents:** [Using it](#using-it) · [Run it yourself](#run-it-yourself) · [How it works](#how-it-works) · [How the numbers are calculated](#how-the-numbers-are-calculated) · [Liquidation sources](#liquidation-sources) · [When MEXC's REST API is blocked](#when-mexcs-rest-api-is-blocked) · [Security](#security) · [Visitor statistics](#visitor-statistics) · [Code map](#code-map)
 
 ## Using it
 
@@ -22,8 +22,8 @@ Top Gainers and Top Losers cover the 150 MEXC contracts with the highest 24h tur
 | **24H VOL** | Hides contracts below $1M, $5M or $25M of 24h turnover, then re-ranks the rest. |
 | **FORM** | Shows only contracts inside a [chart formation](#chart-formations) on the current window that hasn't broken out. |
 | **+VOL %** | Hides contracts whose volume % is negative on the current window, then re-ranks the rest. |
-| **Vol % column header** | Sorts by volume change: highest first, lowest first, then back to price move. Rank numbers don't change. |
-| **Search** | Filters the boards as you type, and looks up any active MEXC contract, including those outside the top 150. |
+| **Vol % column header** | Sorts the rows shown in that table by volume change: highest first, lowest first, then back to price move. Rank numbers don't change. |
+| **Search** | Filters the boards as you type, and looks up any active MEXC contract, including those outside the top 150. Enter with no match tries the symbol as typed. |
 
 Tap a row or a search result to open the contract.
 
@@ -35,12 +35,13 @@ A thin line under the top bar shows work in progress: green while data loads, go
 
 A 520px side panel on desktop, full screen on phones.
 
-- **Price strip:** live price, 24h change, mark, index, funding and 24h turnover. A `HIST` tag names the exchange the chart history came from (hidden on very narrow screens).
+- **Header:** copy the symbol, search for another coin, or open the contract on MEXC with `Trade ↗`.
+- **Price strip:** live price, 24h change, mark, index, funding and 24h turnover. A `HIST` tag names the exchange that supplied the coin's first load of history (hidden on very narrow screens).
 - **Timeframes:** `1W 1D 12H 4H 1H 30M 15M 5M 3M 1M 10S 1S`. One choice drives the chart, the flow bias and formation detection. A gold button marks a timeframe where price is inside a formation that hasn't broken out.
 - **Flow bias:** a score from −50 (bearish) to +50 (bullish) over the last 15 candles of the chosen timeframe.
 - **Formations:** detected wedges, triangles, channels and ranges, with an estimated breakout target, or `BROKE OUT ↑` / `↓` once price has left the pattern.
-- **Chart:** drag to pan; scroll, pinch or use `−` / `+` to zoom. `100%` resets the zoom and returns to live.
-- **Liquidations:** forced liquidations of the same coin on eight other exchanges. Longs are purple and shorts are yellow on the chart. The panel shows 15-minute totals: longs in red on the left, shorts in green on the right.
+- **Chart:** drag to pan; scroll, pinch or use `−` / `+` to zoom. `100%` resets to 36 candles and returns to live.
+- **Liquidations:** forced liquidations of the same coin on eight other exchanges. Longs are purple and shorts are yellow on the chart. The panel shows 15-minute totals (longs in red on the left, shorts in green on the right), a live list of events, and totals since you opened the coin.
 
 Search inside the page jumps to another coin. Closing always returns to the leaderboards.
 
@@ -60,7 +61,7 @@ The flow bias and formations are rule-based estimates, not predictions.
 | Chart formations | Contract page | On |
 | Formation highlights (gold timeframe buttons) | Contract page | On |
 
-Settings are saved in the browser. One volume level controls the top 10 chime and the liquidation pings. Browsers block sound until you interact with the page; the status bar shows `AUDIO LOCKED` until then.
+Settings are saved in the browser, and so are the leaderboard window, the filters and the chart timeframe (15M at first). One volume level controls the top 10 chime and the liquidation pings. Browsers block sound until you interact with the page; the status bar shows `AUDIO LOCKED` until then.
 
 ### Loading and coming back
 
@@ -76,12 +77,12 @@ If you reload, or your phone drops the tab, the last leaderboards come back at o
 | `T` | Switch theme |
 | `/` | Focus search |
 | `↑` `↓` `Enter` | Pick and open a search result |
-| `Esc` | Close whatever is on top: settings panel, search list, then the contract page |
+| `Esc` | Close whatever is on top: settings panel, search list, then the contract page. In a search box, a second press clears it |
 | `+` `−` `←` `→` `End` | With the chart focused: zoom, pan, return to live |
 
 ## Run it yourself
 
-Needs Node.js 20 or newer. To run the tests, use a version that supports `--experimental-strip-types` (22.6 or newer).
+Needs Node.js 20.9 or newer. To run the tests, use a version that supports `--experimental-strip-types` (22.6 or newer).
 
 ```bash
 npm install
@@ -96,7 +97,7 @@ npm run dev         # http://localhost:3000
 | `npm run typecheck` | TypeScript |
 | `npm run lint` | ESLint, no warnings allowed |
 
-**Deploying.** Import the repository at [vercel.com/new](https://vercel.com/new), or run `npx vercel --prod`. There is nothing to configure. The live site is connected to this repository, so a push to the default branch deploys it.
+**Deploying.** Import the repository at [vercel.com/new](https://vercel.com/new), or run `npx vercel --prod`. There is nothing to configure, apart from [visitor statistics](#visitor-statistics) if you want them. The live site is connected to this repository, so a push to the default branch deploys it.
 
 The API runs in Frankfurt (`regions` in `vercel.json`), because Binance and Bybit, two of the fallbacks, refuse US addresses.
 
@@ -110,7 +111,7 @@ Browser ── GET /api/scanner ──► Vercel function ──► MEXC REST
             live tickers
 ```
 
-1. `/api/scanner` supplies the candle history. See [MEXC's request limit](#mexcs-request-limit) for how it is collected. It is fetched again every 60 seconds, when the tab becomes visible, and after a reconnect.
+1. `/api/scanner` supplies the candle history. See [MEXC's request limit](#mexcs-request-limit) for how it is collected. It is fetched again every 60 seconds, when the tab becomes visible or the device comes back online, and after a reconnect.
 2. The browser's MEXC WebSocket supplies live prices and turnover in between.
 3. Metrics for all three windows are computed together, so switching windows only re-sorts data already in memory.
 
@@ -124,7 +125,7 @@ MEXC allows about 20 candle requests per 2 seconds from one address, and a full 
 - **Remembered:** the server keeps each contract's last candles (`lib/server/seriesPool.ts`). It answers from those and carries on refreshing after the response, oldest first. A full pass takes about 20 seconds.
 - **Gaps filled:** contracts without candles, as after a cold start, use another exchange's until MEXC's arrive. Those are scaled to MEXC's price and turnover, and skipped if the price differs by more than 3%.
 
-The `X-Bootstrap-Stats` response header shows where the candles came from.
+The `X-Bootstrap-Stats` response header shows where the candles came from; the page itself doesn't mark filled gaps. The queue, stored candles and rate limits live in each server instance's memory and aren't shared between instances.
 
 ### One coin at a time
 
@@ -182,7 +183,7 @@ Between syncs, new turnover is taken from the increase in MEXC's 24h figure.
 - An alert fires when a contract reaches ranks 1–10 and wasn't already in the top 15. A coin bouncing between 9th and 13th doesn't repeat.
 - Changing the window or a filter resets the list silently. So do a first load, a resumed session and closing a contract.
 - With **+VOL %** on, a coin hidden while its volume % is between −10% and 0 doesn't alert again when it returns. The same goes for a coin that leaves its formation and comes back while **FORM** is on.
-- Chimes are at least 1.5 seconds apart. None play while the feed is disconnected or a contract is open.
+- Chimes are at least 1.5 seconds apart. None play while the feed is disconnected or a contract is open, or for the first few seconds after closing one.
 - Alerts use the full ranking, whatever the row count or search.
 
 **Liquidation pings** play for the open contract: rising for a short liquidation, falling for a long one. Only events received after you opened it count. Pings are spaced 90ms apart, and the excess in a large cascade is dropped.
@@ -194,11 +195,11 @@ The score is the sum of three parts, always over the **last 15 candles of the ch
 | Part | Range | Measures |
 | --- | --- | --- |
 | **CVD** | ±20 | Net taker buying or selling as a share of turnover, times volume pace (0.65–1.5) |
-| **VWAP** | ±15 | `15 · tanh(0.45·move + 0.35·distance from VWAP + 0.30·position in range)`, with move and distance in ATRs |
+| **VWAP** | ±15 | `15 · tanh(0.45·move + 0.35·distance from VWAP + 0.30·position in range)`, with move and distance in ATRs scaled to 15 candles (ATR × √15) |
 | **LIQ** | ±15 | Short minus long liquidations, over the larger of their total, $5k and 0.05% of 24h turnover |
 
 - **CVD source.** 1M, 10S and 1S use real trades. Trades that open positions count ×1.25 and those that close them ×0.75. On 1M, minutes before the first known trade are estimated from candles. 3M and longer estimate flow from where each candle closed within its range.
-- **LIQ covers only what the app has received since you opened the coin**, because exchanges don't provide the history. On long timeframes it reflects this session, not the whole window.
+- **LIQ covers only what the app has received since you opened the coin**, because exchanges don't provide the history. On long timeframes it reflects the most recent events of this session, not the whole window.
 - **LIQ is cut to a fifth** when price has already recovered above a long flush or fallen back below a short squeeze.
 - A dash is shown until the timeframe has candles.
 
@@ -221,7 +222,7 @@ Formations are detected on 1M and longer; 10S and 1S are too noisy.
 1. Find swing highs and lows in the last 50 candles.
 2. Fit an upper and a lower line through them. At least 75% of candle bodies must sit between the lines.
 3. Classify the slopes, measured in ATRs per candle, as a wedge, triangle, channel or horizontal range.
-4. Estimate the breakout. The flow bias sets the direction when it is ±5 or stronger; otherwise the pattern's usual direction does. The target is 0.75 × the pattern's starting height from the trigger, kept between 1.2 and 4.5 ATRs.
+4. Estimate the breakout. The flow bias sets the direction when it is ±5 or stronger; otherwise the pattern's usual direction does. Symmetrical triangles, channels and ranges have none, so they follow the sign of VWAP + CVD. The target is 0.75 × the pattern's starting height from the trigger, kept between 1.2 and 4.5 ATRs.
 
 Confidence is **high** when the pattern and the bias agree and the bias is at least 14, **moderate** when the bias is at least 8, and **low** otherwise. The thresholds are in `lib/formations.ts`.
 
@@ -250,6 +251,7 @@ Things to know when changing this code (`lib/liqSources.ts`, `lib/liquidations.t
 - Bybit and Bitget report the side of the **position**, not the order. Reversing it flips every event.
 - OKX can't filter this channel by coin, so the browser does it. The app connects on port 443 first, then 8443, which many firewalls block.
 - Coins that Bybit lists only with a `1000` prefix, such as `1000PEPEUSDT`, get no Bybit events.
+- Bitget sends at most the largest long and the largest short per coin each second, so its totals can be low.
 - Binance accepts connections from some blocked regions but sends nothing. After 120 seconds of silence, its row in Settings says so in a tooltip.
 
 ## When MEXC's REST API is blocked
@@ -260,12 +262,13 @@ MEXC sometimes refuses requests from cloud servers with HTTP 403. The live WebSo
 | --- | --- |
 | **Contract history** | Bybit → Binance → OKX → Gate.io from the server, then the same order from your browser, then live data only |
 | **Leaderboards, whole list** | A MEXC snapshot under 3 minutes old, then Binance → Bybit → OKX → Gate.io |
+| **Formation scan, whole list** | Binance → Bybit → OKX → Gate.io |
 | **Search list** | Binance → Bybit → OKX → Gate.io |
 
-- **It is labelled.** The contract page shows `HIST: BYBIT` or similar, or `MEXC LIVE ONLY`. The status bar shows `BASELINE BINANCE` or similar.
+- **It is labelled.** The contract page shows `HIST: BYBIT` or similar, or `MEXC LIVE ONLY`. The status bar shows `BASELINE BINANCE` or similar when the whole leaderboard comes from another exchange.
 - **Volumes stay comparable.** Contract history is converted to MEXC contract units. Leaderboard turnover is rescaled to MEXC's on each coin's first live tick, and coins MEXC never ticks are hidden.
 
-The app identifies itself honestly and doesn't imitate a browser to get around a block.
+The app doesn't imitate a browser to get around a block.
 
 ## Security
 
@@ -276,15 +279,26 @@ The app identifies itself honestly and doesn't imitate a browser to get around a
 - **Exchange data is untrusted:** prices, sizes and timestamps are range-checked, oversized messages are dropped, and every buffer has a fixed limit.
 - **Saved browser data is untrusted too:** it is validated when read, and bad values fall back to defaults.
 
+## Visitor statistics
+
+The live site counts page views with [Vercel Web Analytics](https://vercel.com/docs/analytics). See them in the Vercel dashboard: open the project, then **Analytics**.
+
+- **What it records:** page, referrer, country and approximate location, device type, operating system and browser. It sets no cookies, and visitor IDs are discarded after 24 hours. Which coins people open is not recorded, because the app is a single page.
+- **Where it runs:** only in builds made on Vercel (`app/layout.tsx`). The script and its data go through the site's own domain, so `CONNECT_SRC` needs no entry for it.
+- **Setting up your own copy:** turn on Web Analytics once in the project's **Analytics** tab, then deploy. The free Hobby plan includes 50,000 events a month and shows the last month; past the limit, collection pauses and nothing is charged.
+- **To remove it:** delete `<Analytics />` from `app/layout.tsx` and uninstall `@vercel/analytics`.
+
 ## Code map
 
 | Path | Contents |
 | --- | --- |
 | `app/api/` | The four API routes |
-| `app/layout.tsx` | Inline script that applies the theme and session resume before first paint |
+| `app/layout.tsx` | Theme and session resume before first paint, and visitor statistics |
 | `components/Scanner.tsx` | Main page: filters, ranking and shortcuts |
+| `components/LeaderboardTable.tsx`, `components/ContractLookup.tsx` | One leaderboard; the symbol search |
 | `components/ContractDrawer.tsx` | Contract page |
-| `components/MicroChart.tsx` | Canvas chart |
+| `components/MicroChart.tsx`, `lib/chartViewport.ts` | Canvas chart, and its zoom and pan |
+| `components/DirectionalBiasBar.tsx`, `components/LiquidationsPanel.tsx` | Flow bias gauge; liquidations panel |
 | `components/StartupOverlay.tsx` | First-load cover |
 | `components/LoadingLine.tsx` | Progress line under the top bars |
 | `components/SettingsPopover.tsx` | Both settings panels |
@@ -292,7 +306,7 @@ The app identifies itself honestly and doesn't imitate a browser to get around a
 | `hooks/useAppSettings.ts` | Saved settings |
 | `lib/mexcSocket.ts` | The single MEXC WebSocket |
 | `lib/store.ts`, `lib/calculator.ts` | Leaderboard state and window metrics |
-| `lib/alerts.ts`, `lib/audio.ts` | Top 10 alert rules and sounds |
+| `lib/alerts.ts`, `hooks/useLeaderboardAlerts.ts`, `lib/audio.ts` | Top 10 alert rules and sounds |
 | `lib/contractFeed.ts`, `lib/candles.ts` | Live data for the open contract and candle building |
 | `lib/timeframes.ts`, `lib/tfCandles.ts` | Timeframes, exchange intervals and the candle cache |
 | `lib/biasScore.ts`, `lib/formations.ts` | Flow bias and formation detection |

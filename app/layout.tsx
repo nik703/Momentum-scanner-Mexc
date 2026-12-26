@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { GeistSans } from "geist/font/sans";
 import { GeistMono } from "geist/font/mono";
+import { Analytics } from "@vercel/analytics/next";
 import { RESUME_AT_KEY, RESUME_ATTR, RESUME_MAX_AGE_MS } from "@/lib/resume";
 import "./globals.css";
 
@@ -35,7 +36,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <script dangerouslySetInnerHTML={{ __html: `${themeScript};${resumeScript}` }} />
         <link rel="preconnect" href="https://contract.mexc.com" crossOrigin="anonymous" />
       </head>
-      <body>{children}</body>
+      <body>
+        {children}
+        {/* Page-view counts for the Vercel dashboard. Its script only exists on Vercel, so other hosts skip it. */}
+        {process.env.VERCEL && <Analytics />}
+      </body>
     </html>
   );
 }
