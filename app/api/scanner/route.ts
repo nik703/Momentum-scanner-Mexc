@@ -1,4 +1,4 @@
-import { buildBootstrap, MexcError } from "@/lib/mexc";
+import { buildBootstrap, lastFailures, MexcError } from "@/lib/mexc";
 import { clientKey, hasQuery, RateLimiter, rejectQuery, tooMany } from "@/lib/server/http";
 import { buildBootstrapFallback } from "@/lib/server/scannerFallback";
 import { UpstreamError } from "@/lib/server/upstream";
@@ -66,7 +66,7 @@ export async function GET(req: Request) {
   try {
     const payload = await getPayload();
     return Response.json(payload, {
-      headers: { "Cache-Control": CACHE_HEADER, "X-Bootstrap-Source": payload.source ?? "MEXC" },
+      headers: { "Cache-Control": CACHE_HEADER, "X-Bootstrap-Source": payload.source ?? "MEXC", "X-Bootstrap-Failures": lastFailures || "none" },
     });
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);

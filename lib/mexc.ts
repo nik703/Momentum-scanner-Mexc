@@ -131,6 +131,16 @@ function validTickers(raw: unknown): RawTickerFull[] {
   );
 }
 
+/** Short label for a failed request, for logs and the X-Bootstrap-Failures header ("http 403", "code 510"). */
+export function failureLabel(e: unknown): string {
+  if (e instanceof UpstreamError) return e.httpStatus !== null && e.kind === "http" ? `http ${e.httpStatus}` : e.kind;
+  if (e instanceof MexcError) return e.code !== null ? `code ${e.code}` : "payload";
+  return "other";
+}
+
+/** Failure counts of the last build, e.g. "http 403 x74". */
+export let lastFailures = "";
+
 export async function buildBootstrap(): Promise<BootstrapPayload> {
   const deadline = AbortSignal.timeout(BOOTSTRAP_BUDGET_MS);
   const tickers = validTickers(await getJson<unknown>(`${BASE}/ticker`, deadline));
@@ -140,6 +150,10 @@ export async function buildBootstrap(): Promise<BootstrapPayload> {
     .slice(0, TOP_N);
 
   const results = await mapLimit(top, CONCURRENCY, (t) => fetchKline(t.symbol, deadline));
+
+  const reasons = new Map<string, number>();
+  for (const r of results) if (r.status === "rejected") reasons.set(failureLabel(r.reason), (reasons.get(failureLabel(r.reason)) ?? 0) + 1);
+  lastFailures = [...reasons].map(([k, n]) => `${k} x${n}`).join(", ");
 
   const symbols: BootstrapSymbol[] = [];
   let failed = 0;
