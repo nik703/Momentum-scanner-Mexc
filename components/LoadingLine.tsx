@@ -17,6 +17,8 @@ type Phase = "idle" | "waiting" | "running" | "ending";
 export function LoadingLine({ active, label, tone = "gain" }: { active: boolean; label: string; tone?: "gain" | "gold" }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [was, setWas] = useState(false);
+  const [shown, setShown] = useState(tone);
+  if (active && shown !== tone) setShown(tone); // the fade keeps the last active color
   if (active !== was) {
     setWas(active);
     setPhase(active ? "waiting" : phase === "running" ? "ending" : "idle");
@@ -36,8 +38,8 @@ export function LoadingLine({ active, label, tone = "gain" }: { active: boolean;
       aria-label={label}
       data-testid="loading-line"
       data-phase={phase}
-      data-tone={tone}
-      className={cx("loading-line pointer-events-none absolute inset-x-0 -bottom-px h-[2px] origin-left", tone === "gold" ? "bg-gold" : "bg-gain")}
+      data-tone={shown}
+      className={cx("loading-line pointer-events-none absolute inset-x-0 -bottom-px h-[2px] origin-left", shown === "gold" ? "bg-gold" : "bg-gain")}
       style={{
         transform: `scaleX(${phase === "waiting" ? 0 : ending ? 1 : 0.9})`,
         opacity: ending ? 0 : 1,
