@@ -56,6 +56,7 @@ export function Scanner() {
   const [tf, setTf] = usePersistentState<Timeframe>("mx-tf", "15M", TIMEFRAMES);
   const [minVol, setMinVol] = usePersistentState<MinVolume>("mx-minvol", "0", MIN_VOLUMES);
   const [posVol, setPosVol] = usePersistentState<"0" | "1">("mx-posvol", "0", ON_OFF);
+  const [formOnly, setFormOnly] = usePersistentState<"0" | "1">("mx-formations", "0", ON_OFF);
   const [limit] = useLeaderboardLimit();
   const [theme, setTheme] = usePersistentState<Theme>("mx-theme", "dark", THEMES);
   const { volume, auditionVolume } = useAudioVolume();
@@ -72,7 +73,7 @@ export function Scanner() {
     setInspect(symbol);
   }, []);
   // Single-Coin Focus Mode while the drawer is open: see useScanner.
-  const { snap, resyncing } = useScanner(inspect);
+  const { snap, resyncing, formationsFailed } = useScanner(inspect, formOnly === "1");
 
   // Back on a discarded or reloaded tab: reopen the coin that was open in it.
   useEffect(() => {
@@ -85,9 +86,9 @@ export function Scanner() {
   // Freeze every leaderboard input while focused, so the hidden or stale boards never re-sort or
   // re-render (search typing, filter clicks and store snapshots included). React's "adjust state
   // during render" pattern: no effects, no refs.
-  type BoardInputs = { rows: typeof snap.rows; tf: Timeframe; minVol: MinVolume; posVol: boolean; query: string; limit: number; stale: boolean; syncedAt: number | null };
+  type BoardInputs = { rows: typeof snap.rows; tf: Timeframe; minVol: MinVolume; posVol: boolean; formOnly: boolean; scanned: boolean; query: string; limit: number; stale: boolean; syncedAt: number | null };
   const [frozen, setFrozen] = useState<BoardInputs | null>(null);
-  const current: BoardInputs = { rows: snap.rows, tf, minVol, posVol: posVol === "1", query, limit, stale: snap.staleSince !== null, syncedAt: snap.bootstrapAt };
+  const current: BoardInputs = { rows: snap.rows, tf, minVol, posVol: posVol === "1", formOnly: formOnly === "1", scanned: snap.formationsAt !== null, query, limit, stale: snap.staleSince !== null, syncedAt: snap.bootstrapAt };
   // The one snapshot published while focused is the first load finishing: let it in.
   if (inspect && frozen?.syncedAt !== snap.bootstrapAt) setFrozen(current);
   if (!inspect && frozen) setFrozen(null);
@@ -168,6 +169,10 @@ export function Scanner() {
       if (r.amount24 < min) continue;
       const m = r.tf[board.tf];
       if (m.move === null) continue;
+      if (board.formOnly && !m.formation) {
+        if (m.formationLeft) hold.add(r.symbol); // may step back inside: not a new entry
+        continue;
+      }
       if (board.posVol && m.volChange !== null && m.volChange < 0) {
         if (m.volChange >= VOL_HOLD_PCT) hold.add(r.symbol);
         continue;
@@ -190,13 +195,13 @@ export function Scanner() {
     gainers.forEach((r, i) => (r.rank = i + 1));
     losers.forEach((r, i) => (r.rank = i + 1));
     return { gainers, losers, hold, gSyms: gainers.map((r) => r.symbol), lSyms: losers.map((r) => r.symbol) };
-  }, [board.rows, board.tf, board.minVol, board.posVol]);
+  }, [board.rows, board.tf, board.minVol, board.posVol, board.formOnly]);
 
   const alerts = useLeaderboardAlerts({
     gainers: ranked.gSyms,
     losers: ranked.lSyms,
     timeframe: board.tf,
-    volumeFilter: `${board.minVol}|${board.posVol}`,
+    volumeFilter: `${board.minVol}|${board.posVol}|${board.formOnly ? (board.scanned ? "form" : "form-wait") : ""}`,
     hold: ranked.hold,
     live: snap.status === "CONNECTED",
     volume,
@@ -222,6 +227,13 @@ export function Scanner() {
   }, [ranked, board.query, board.limit]);
 
   const loading = snap.bootstrapAt === null;
+  // The formation filter can't match anything until the first scan is in: say so.
+  const emptyNote =
+    board.formOnly && !board.scanned
+      ? formationsFailed
+        ? "Formation scan unavailable. Retrying automatically."
+        : "Scanning contracts for formations…"
+      : undefined;
 
   return (
     <>
@@ -233,6 +245,8 @@ export function Scanner() {
           onMinVolume={setMinVol}
           positiveVolOnly={posVol === "1"}
           onPositiveVolOnly={(v) => setPosVol(v ? "1" : "0")}
+          formationsOnly={formOnly === "1"}
+          onFormationsOnly={(v) => setFormOnly(v ? "1" : "0")}
           query={query}
           onQuery={setQuery}
           theme={theme}
@@ -260,6 +274,7 @@ export function Scanner() {
             totalRanked={ranked.gainers.length}
             paused={inspect !== null}
             loading={loading}
+            emptyNote={emptyNote}
             selectedSymbol={inspect}
             onSelectContract={setInspect}
           />
@@ -273,6 +288,7 @@ export function Scanner() {
             totalRanked={ranked.losers.length}
             paused={inspect !== null}
             loading={loading}
+            emptyNote={emptyNote}
             selectedSymbol={inspect}
             onSelectContract={setInspect}
           />

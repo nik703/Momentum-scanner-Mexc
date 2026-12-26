@@ -319,7 +319,7 @@ function paintChart(
       if (vv > vmax) vmax = vv;
     }
     // The rails' breakout points and the projected target stay on screen.
-    if (fOn && formation && fBase + formation.lastIndex >= vp.start) {
+    if (fOn && formation && !formation.brokeOut && fBase + formation.lastIndex >= vp.start) {
       for (const p of [
         formation.trigger,
         formation.target,
@@ -604,6 +604,17 @@ function paintFormation(
     }
   }
 
+  canvas.dataset.formation = f.pattern;
+  canvas.dataset.formationDirection = f.direction;
+  canvas.dataset.formationPivots = String(dots);
+  // The breakout already happened: keep the rails, drop the estimate.
+  if (f.brokeOut) {
+    canvas.dataset.formationProjection = "0";
+    canvas.dataset.formationLabel = "";
+    ctx.restore();
+    return;
+  }
+
   // Dashed projection: trigger on the breakout rail -> estimated target, with an arrowhead.
   const col = bull ? pal.gain : pal.loss;
   const x0 = X(b);
@@ -648,9 +659,6 @@ function paintFormation(
   ctx.font = g.font(10);
   ctx.restore();
 
-  canvas.dataset.formation = f.pattern;
-  canvas.dataset.formationDirection = f.direction;
-  canvas.dataset.formationPivots = String(dots);
   canvas.dataset.formationProjection = "1";
   canvas.dataset.formationLabel = label;
   canvas.dataset.formationTriggerY = y0.toFixed(1);

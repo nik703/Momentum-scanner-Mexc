@@ -289,6 +289,11 @@ function parseMexcKlines(k: RawKlineFull, cap: number): ContractKline[] {
   return klines;
 }
 
+/** One contract's Min15 candles for the formation scan. No retry: a refusal must not be hammered. */
+export async function fetchMin15(symbol: string, limit: number, signal: AbortSignal): Promise<ContractKline[]> {
+  return parseMexcKlines(await getJson<RawKlineFull>(`${BASE}/kline/${encodeURIComponent(symbol)}?interval=Min15&limit=${limit}`, signal), limit);
+}
+
 /**
  * Candles for one bias timeframe (vol = contracts, amount = USDT). Native MEXC intervals return 60
  * candles; 3m and 12h fetch 180 × Min1 / Hour4 and fold 3:1. Throws MexcError / UpstreamError.

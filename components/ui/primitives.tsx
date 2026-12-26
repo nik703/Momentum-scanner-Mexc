@@ -14,6 +14,8 @@ export interface SegmentOption<T extends string> {
   value: T;
   label: ReactNode;
   hint?: string;
+  /** Gold outline and tint; the text says why (read out, and added to the tooltip). */
+  highlight?: string;
 }
 
 export function SegmentedControl<T extends string>({
@@ -70,14 +72,17 @@ export function SegmentedControl<T extends string>({
             role="radio"
             aria-checked={active}
             tabIndex={active ? 0 : -1}
-            title={o.hint}
+            aria-label={o.highlight && typeof o.label === "string" ? `${o.label}, ${o.highlight}` : undefined}
+            data-highlight={o.highlight}
+            title={o.highlight ? `${o.hint ?? ""} · ${o.highlight}` : o.hint}
             onClick={() => onChange(o.value)}
             className={cx(
               dense ? "min-w-0 flex-auto px-0.5 sm:px-[5px]" : "px-2",
               "font-medium transition-colors [&+&]:border-l [&+&]:border-line",
               compact || dense ? "text-[11px]" : "text-[11.5px]",
               mono && "num",
-              active ? "bg-row-hover text-fg" : "text-fg-2 hover:text-fg",
+              o.highlight && "shadow-[inset_0_0_0_1px_var(--gold)]", // a flat 1px outline, not a glow
+              active ? "bg-row-hover text-fg" : o.highlight ? "bg-gold-tint text-gold hover:text-fg" : "text-fg-2 hover:text-fg",
             )}
           >
             {o.label}

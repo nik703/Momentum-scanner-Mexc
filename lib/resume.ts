@@ -1,3 +1,4 @@
+import { isPattern } from "./formationScan.ts";
 import { finiteNum, priceNum, safeJsonParse } from "./sanitize.ts";
 import { TIMEFRAMES, type ScannerRow, type TfMetrics } from "./types.ts";
 
@@ -35,7 +36,7 @@ function parseRow(v: unknown): ScannerRow | null {
     const m = (r.tf as Record<string, Partial<TfMetrics> | undefined>)[k];
     const turnover = finiteNum(m?.turnover);
     if (!m || turnover === null) return null;
-    tf[k] = { move: numOrNull(m.move), turnover, volChange: numOrNull(m.volChange) };
+    tf[k] = { move: numOrNull(m.move), turnover, volChange: numOrNull(m.volChange), ...(isPattern(m.formation) && { formation: m.formation }) };
   }
   return { symbol: r.symbol, price, amount24, volume24: finiteNum(r.volume24) ?? undefined, tickDir: 0, tickSeq: 0, tf };
 }

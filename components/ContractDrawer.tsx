@@ -9,11 +9,13 @@ import {
   useLiqOverlaySetting,
   useAudioVolume,
   useFeedSources,
+  useFormationHighlightsSetting,
   useSmoothSetting,
   useThemeSetting,
 } from "@/hooks/useAppSettings";
 import { useContractFeed } from "@/hooks/useContractFeed";
 import { useCrossExchangeLiquidations } from "@/hooks/useCrossExchangeLiquidations";
+import { useFormationHighlights } from "@/hooks/useFormationHighlights";
 import { useTfCandles } from "@/hooks/useTfCandles";
 import { playLongLiqPing, playShortLiqPing, unlockAudio } from "@/lib/audio";
 import { calculateBiasScore, type BiasDeal, type BiasLiq, type BiasResult } from "@/lib/biasScore";
@@ -291,6 +293,7 @@ function DrawerSettings() {
   const [smooth, setSmooth] = useSmoothSetting();
   const [bgPrice, setBgPrice] = useBgPriceSetting();
   const [formations, setFormations] = useChartFormationsSetting();
+  const [highlights, setHighlights] = useFormationHighlightsSetting();
   const audition = async (side: "LONG" | "SHORT") => {
     await unlockAudio(); // a click is a user gesture: also unlocks live pings
     // While muted, preview at the remembered level so the tone can still be heard.
@@ -331,6 +334,9 @@ function DrawerSettings() {
       </SettingsRow>
       <SettingsRow label="Chart Formations" hint="Detected wedge / triangle / channel rails and the bias-weighted breakout estimate">
         <SettingsSwitch label="Chart formations" testId="set-formations" checked={formations} onChange={setFormations} />
+      </SettingsRow>
+      <SettingsRow label="Formation highlights" hint="Turn timeframe buttons gold where price is inside a formation that hasn't broken out">
+        <SettingsSwitch label="Formation highlights" testId="set-formation-highlights" checked={highlights} onChange={setHighlights} />
       </SettingsRow>
       <SettingsDivider />
       <DataSourcesSection testIdPrefix="drawer-src" />
@@ -483,6 +489,19 @@ function InspectorBody({
     contractSize: feed.detail?.contractSize ?? null,
     priceHint: feed.ticker?.lastPrice ?? null,
   });
+  const [highlightsOn] = useFormationHighlightsSetting();
+  const highlights = useFormationHighlights(symbol, tf, highlightsOn && feed.status === "ready", live, feed.min1, {
+    contractSize: feed.detail?.contractSize ?? null,
+    priceHint: feed.ticker?.lastPrice ?? null,
+  });
+  const tfOptions = useMemo(
+    () =>
+      TF_OPTIONS.map((o) => {
+        const pattern = highlights[o.value];
+        return pattern ? { ...o, highlight: `${pattern.toLowerCase()}, not broken out` } : o;
+      }),
+    [highlights],
+  );
   const tfCandles =
     tf === "1m" ? feed.min1 : tf === "10s" ? feed.sec10 : tf === "1s" ? feed.sec1 : (tfData.series?.candles ?? EMPTY_CANDLES);
   // Rolling 15m window + session tape (the bucketing dedupes by id). Stable between flushes.
@@ -539,7 +558,7 @@ function InspectorBody({
           timeframe={chartTf}
           tfIntervalMs={CHART_TF_MS[tf]}
           formation={formationsOn && formation && bias.timeframe === tf ? formation : null}
-          timeframeControl={<SegmentedControl label="Chart and flow bias timeframe" value={tf} onChange={setTf} options={TF_OPTIONS} mono dense />}
+          timeframeControl={<SegmentedControl label="Chart and flow bias timeframe" value={tf} onChange={setTf} options={tfOptions} mono dense />}
           livePrice={feed.ticker?.lastPrice ?? null}
           formatPrice={chartFmt}
           bgPrice={bgPrice}
@@ -693,15 +712,27 @@ function FormationStrip({
       data-pattern={f?.pattern ?? ""}
       data-direction={f?.direction ?? ""}
       data-confidence={f?.confidence ?? ""}
+      data-broke-out={f?.brokeOut ?? ""}
       data-target-pct={f ? f.targetPct.toFixed(2) : ""}
       className="num flex h-[28px] items-center gap-x-3 overflow-hidden whitespace-nowrap border-b border-line px-2 font-mono text-[11px] tabular-nums sm:px-3"
       title={
-        f
+        f?.brokeOut
+          ? `${f.pattern} on ${tfLabel(tf)}: price has left the pattern ${f.brokeOut === "UP" ? "upwards" : "downwards"}.`
+          : f
           ? `${f.pattern} on ${tfLabel(tf)} (${f.classical.toLowerCase()} pattern; flow bias sets the side when |net| ≥ 5). Trigger ${format(f.trigger)}, target ${format(f.target)}, invalid ${format(f.invalid)}.`
           : undefined
       }
     >
-      {f ? (
+      {f?.brokeOut ? (
+        <>
+          <span className="min-w-0 truncate font-semibold text-fg" data-testid="formation-name">
+            {f.pattern}
+          </span>
+          <span className={cx("shrink-0 font-semibold", f.brokeOut === "UP" ? "text-gain" : "text-loss")} data-testid="formation-broke">
+            BROKE OUT {f.brokeOut === "UP" ? "↑" : "↓"}
+          </span>
+        </>
+      ) : f ? (
         <>
           <span className="min-w-0 truncate font-semibold text-fg" data-testid="formation-name">
             {f.pattern} · {f.confidence}

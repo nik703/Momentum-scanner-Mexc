@@ -1,7 +1,8 @@
 import { computeTf, liveDeltaTurnover, rollCandles, type SymbolState } from "./calculator.ts";
+import { insideFormation, type FormationsPayload } from "./formationScan.ts";
 import { MAX_PRICE, priceNum } from "./sanitize.ts";
 import type { SavedBoards } from "./resume.ts";
-import type { BootstrapPayload, BootstrapSource, BootstrapSymbol, ScannerRow, WsStatus } from "./types.ts";
+import type { BootstrapPayload, BootstrapSource, BootstrapSymbol, ScannerRow, TfMetrics, Timeframe, WsStatus } from "./types.ts";
 
 const finiteArr = (a: unknown): a is number[] => Array.isArray(a) && a.every((x) => typeof x === "number" && Number.isFinite(x));
 /** A bootstrap row is used only if every number in it is finite and the series line up. */
@@ -27,6 +28,8 @@ export interface ScannerSnapshot {
   error: string | null;
   /** Rows restored from an earlier visit, from this time; null once this visit's data has landed. */
   staleSince: number | null;
+  /** When the formation scan behind `formation` ran; null before the first one. */
+  formationsAt: number | null;
   /** This visit started from restored rows (stays true). */
   resumed: boolean;
 }
@@ -62,8 +65,12 @@ export class ScannerStore {
     flushedAt: 0,
     error: null,
     staleSince: null,
+    formationsAt: null,
     resumed: false,
   };
+  private formations: FormationsPayload | null = null;
+  /** "SYMBOL|tf" of formations the live price has left. */
+  private left = new Set<string>();
   private saved: SavedBoards | null = null;
   private meta = {
     status: "CONNECTING" as WsStatus,
@@ -182,6 +189,27 @@ export class ScannerStore {
     this.flush(first); // the first load shows behind an open drawer too; later ones wait for resume()
   }
 
+  /** Latest /api/formations scan. Live prices are checked against it on every flush. */
+  applyFormations(p: FormationsPayload) {
+    if (this.formations && p.generatedAt <= this.formations.generatedAt) return;
+    this.formations = p;
+    this.left.clear();
+    this.dirty = true;
+  }
+
+  private tfMetrics(st: SymbolState, tf: Timeframe, now: number): TfMetrics {
+    const m = computeTf(st, tf);
+    const f = this.formations?.symbols[st.symbol]?.[tf];
+    if (!f) return m;
+    const key = `${st.symbol}|${tf}`;
+    if (insideFormation(f, tf, st.price, now, !this.left.has(key))) {
+      this.left.delete(key);
+      return { ...m, formation: f.p };
+    }
+    this.left.add(key);
+    return { ...m, formationLeft: true };
+  }
+
   applyTickers(ticks: WsTicker[]) {
     let touched = false;
     for (const tk of ticks) {
@@ -267,9 +295,9 @@ export class ScannerStore {
         tickDir,
         tickSeq,
         tf: {
-          "15M": computeTf(st, "15M"),
-          "30M": computeTf(st, "30M"),
-          "1H": computeTf(st, "1H"),
+          "15M": this.tfMetrics(st, "15M", now),
+          "30M": this.tfMetrics(st, "30M", now),
+          "1H": this.tfMetrics(st, "1H", now),
         },
       };
       rows.push(row);
@@ -287,6 +315,7 @@ export class ScannerStore {
       flushedAt: now,
       error: this.meta.error,
       staleSince: stale?.at ?? null,
+      formationsAt: this.formations?.generatedAt ?? null,
       resumed: this.saved !== null,
     };
     for (const l of this.listeners) l();

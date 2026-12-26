@@ -153,6 +153,7 @@ export function LeaderboardTable({
   selectedSymbol,
   onSelectContract,
   paused = false,
+  emptyNote,
 }: {
   title: string;
   side: "gain" | "loss";
@@ -166,6 +167,8 @@ export function LeaderboardTable({
   onSelectContract: (symbol: string) => void;
   /** Focus mode: the board is frozen (no re-sort or re-render) until the drawer closes. */
   paused?: boolean;
+  /** Shown instead of "no matches" while a filter is still waiting for its data. */
+  emptyNote?: string;
 }) {
   const headId = `${side}-board-title`;
   // Per-table Vol % sort. Display order only: ranks, alerts and NEW badges stay on the price ranking.
@@ -236,7 +239,7 @@ export function LeaderboardTable({
           </div>
         ) : rows.length === 0 ? (
           <p className="px-3 py-6 text-center text-[12px] text-fg-3">
-            No {side === "gain" ? "gainers" : "losers"} match the current filters.
+            {emptyNote ?? `No ${side === "gain" ? "gainers" : "losers"} match the current filters.`}
           </p>
         ) : (
           shown.map((r, i) => {

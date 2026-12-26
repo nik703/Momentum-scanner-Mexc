@@ -1,6 +1,6 @@
 import { mapLimit } from "../mexc.ts";
 import { normalizeTimestampMs, priceNum, saneTs } from "../sanitize.ts";
-import type { BootstrapPayload, BootstrapSource, BootstrapSymbol, UniverseItem } from "../types.ts";
+import type { BootstrapPayload, BootstrapSource, BootstrapSymbol, ContractKline, UniverseItem } from "../types.ts";
 import { fetchJsonStatus } from "./upstream.ts";
 
 /**
@@ -36,23 +36,27 @@ const n = (v: unknown): number => {
   return Number.isFinite(x) ? x : Number.NaN;
 };
 
+type Bar = [number, number, number, number, number, number];
+
 interface Venue {
   source: Exclude<BootstrapSource, "MEXC">;
   concurrency: number;
   list: string;
   parseList: (body: unknown) => Row[];
-  klines: (venueSymbol: string) => string;
-  /** Rows -> chronological [t(ms), o, c, turnover(USDT)]. */
-  parseKlines: (body: unknown) => Array<[number, number, number, number]>;
+  klines: (venueSymbol: string, minutes: 5 | 15, limit: number) => string;
+  /** Rows -> [t(ms), o, c, turnover(USDT), h, l], in the venue's order. */
+  parseKlines: (body: unknown) => Bar[];
 }
 
 const toMexc = (base: string) => (/^[A-Z0-9]{1,20}$/.test(base) ? `${base}_USDT` : null);
-const quad = (t: unknown, o: unknown, c: unknown, a: unknown): [number, number, number, number] | null => {
+const bar = (t: unknown, o: unknown, c: unknown, a: unknown, h: unknown, l: unknown): Bar | null => {
   const ts = normalizeTimestampMs(n(t));
   const O = priceNum(o);
   const C = priceNum(c);
+  const H = priceNum(h);
+  const L = priceNum(l);
   const A = n(a);
-  return saneTs(ts) && O && C && A >= 0 ? [ts, O, C, A] : null;
+  return saneTs(ts) && O && C && H && L && A >= 0 ? [ts, O, C, A, H, L] : null;
 };
 const okxData = (b: unknown): unknown[] => (isObj(b) && b.code === "0" && Array.isArray(b.data) ? b.data : []);
 const bybitList = (b: unknown): unknown[] => (isObj(b) && b.retCode === 0 && isObj(b.result) && Array.isArray(b.result.list) ? b.result.list : []);
@@ -69,8 +73,8 @@ const VENUES: Venue[] = [
         const symbol = m && toMexc(m[1]);
         return symbol ? [{ venueSymbol: t.symbol, symbol, last: n(t.lastPrice), turnover24: n(t.quoteVolume), baseVol24: n(t.volume), change24: n(t.priceChangePercent) / 100 }] : [];
       }),
-    klines: (s) => `https://fapi.binance.com/fapi/v1/klines?symbol=${s}&interval=5m&limit=${KLINE_LIMIT}`,
-    parseKlines: (b) => (Array.isArray(b) ? b : []).flatMap((r) => (Array.isArray(r) ? [quad(r[0], r[1], r[4], r[7])] : [])).filter((x) => x !== null),
+    klines: (s, m, limit) => `https://fapi.binance.com/fapi/v1/klines?symbol=${s}&interval=${m}m&limit=${limit}`,
+    parseKlines: (b) => (Array.isArray(b) ? b : []).flatMap((r) => (Array.isArray(r) ? [bar(r[0], r[1], r[4], r[7], r[2], r[3])] : [])).filter((x) => x !== null),
   },
   {
     source: "BYBIT",
@@ -83,9 +87,9 @@ const VENUES: Venue[] = [
         const symbol = m && toMexc(m[1]);
         return symbol ? [{ venueSymbol: t.symbol, symbol, last: n(t.lastPrice), turnover24: n(t.turnover24h), baseVol24: n(t.volume24h), change24: n(t.price24hPcnt) }] : [];
       }),
-    klines: (s) => `https://api.bybit.com/v5/market/kline?category=linear&symbol=${s}&interval=5&limit=${KLINE_LIMIT}`,
+    klines: (s, m, limit) => `https://api.bybit.com/v5/market/kline?category=linear&symbol=${s}&interval=${m}&limit=${limit}`,
     // newest first: [start, open, high, low, close, volume, turnover]
-    parseKlines: (b) => bybitList(b).flatMap((r) => (Array.isArray(r) ? [quad(r[0], r[1], r[4], r[6])] : [])).filter((x) => x !== null),
+    parseKlines: (b) => bybitList(b).flatMap((r) => (Array.isArray(r) ? [bar(r[0], r[1], r[4], r[6], r[2], r[3])] : [])).filter((x) => x !== null),
   },
   {
     source: "OKX",
@@ -100,9 +104,9 @@ const VENUES: Venue[] = [
         const baseVol = n(t.volCcy24h);
         return symbol ? [{ venueSymbol: t.instId, symbol, last, turnover24: baseVol * last, baseVol24: baseVol, change24: last / n(t.open24h) - 1 }] : [];
       }),
-    klines: (s) => `https://www.okx.com/api/v5/market/candles?instId=${s}&bar=5m&limit=${KLINE_LIMIT}`,
+    klines: (s, m, limit) => `https://www.okx.com/api/v5/market/candles?instId=${s}&bar=${m}m&limit=${limit}`,
     // newest first: [ts, o, h, l, c, vol, volCcy, volCcyQuote, confirm]
-    parseKlines: (b) => okxData(b).flatMap((r) => (Array.isArray(r) ? [quad(r[0], r[1], r[4], r[7])] : [])).filter((x) => x !== null),
+    parseKlines: (b) => okxData(b).flatMap((r) => (Array.isArray(r) ? [bar(r[0], r[1], r[4], r[7], r[2], r[3])] : [])).filter((x) => x !== null),
   },
   {
     source: "GATE",
@@ -115,8 +119,8 @@ const VENUES: Venue[] = [
         const symbol = m && toMexc(m[1]);
         return symbol ? [{ venueSymbol: t.contract, symbol, last: n(t.last), turnover24: n(t.volume_24h_quote), baseVol24: n(t.volume_24h_base), change24: n(t.change_percentage) / 100 }] : [];
       }),
-    klines: (s) => `https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=${s}&interval=5m&limit=${KLINE_LIMIT}`,
-    parseKlines: (b) => (Array.isArray(b) ? b : []).flatMap((r) => (isObj(r) ? [quad(r.t, r.o, r.c, r.sum)] : [])).filter((x) => x !== null),
+    klines: (s, m, limit) => `https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=${s}&interval=${m}m&limit=${limit}`,
+    parseKlines: (b) => (Array.isArray(b) ? b : []).flatMap((r) => (isObj(r) ? [bar(r.t, r.o, r.c, r.sum, r.h, r.l)] : [])).filter((x) => x !== null),
   },
 ];
 
@@ -125,7 +129,8 @@ export interface ScannerFallbackResult {
   attempts: string[];
 }
 
-async function fromVenue(v: Venue, deadline: AbortSignal): Promise<BootstrapPayload> {
+/** The venue's most liquid contracts, each with its candles (oldest first; [] when that request failed). */
+async function venueCandles(v: Venue, minutes: 5 | 15, limit: number, deadline: AbortSignal): Promise<Array<{ row: Row; bars: Bar[] }>> {
   const get = (url: string) => fetchJsonStatus(url, { timeoutMs: TIMEOUT_MS, signal: deadline, label: v.source, maxBytes: 8 * 1024 * 1024 });
   const list = await get(v.list);
   if (list.status !== 200) throw new Error(`${v.source} HTTP ${list.status}`);
@@ -137,19 +142,25 @@ async function fromVenue(v: Venue, deadline: AbortSignal): Promise<BootstrapPayl
     .slice(0, TOP_N);
   if (!top.length) throw new Error(`${v.source}: empty ticker list`);
   const results = await mapLimit(top, v.concurrency, async (r) => {
-    const k = await get(v.klines(r.venueSymbol));
+    const k = await get(v.klines(r.venueSymbol, minutes, limit));
     if (k.status !== 200) throw new Error(`HTTP ${k.status}`);
-    return v.parseKlines(k.body).sort((a, b) => a[0] - b[0]).slice(-KLINE_LIMIT);
+    return v.parseKlines(k.body).sort((a, b) => a[0] - b[0]).slice(-limit);
   });
+  const out = results.map((res, i) => ({ row: top[i], bars: res.status === "fulfilled" ? res.value : [] }));
+  // A venue that answered the list but failed most klines (rate limit, block) isn't good enough.
+  const ok = out.filter((x) => x.bars.length).length;
+  if (ok < Math.min(20, top.length / 2)) throw new Error(`${v.source}: only ${ok}/${top.length} kline series`);
+  return out;
+}
+
+async function fromVenue(v: Venue, deadline: AbortSignal): Promise<BootstrapPayload> {
   const symbols: BootstrapSymbol[] = [];
   let failed = 0;
-  results.forEach((res, i) => {
-    const rows = res.status === "fulfilled" ? res.value : [];
+  for (const { row: r, bars: rows } of await venueCandles(v, 5, KLINE_LIMIT, deadline)) {
     if (!rows.length) {
       failed++;
-      return;
+      continue;
     }
-    const r = top[i];
     symbols.push({
       symbol: r.symbol,
       lastPrice: r.last,
@@ -157,9 +168,7 @@ async function fromVenue(v: Venue, deadline: AbortSignal): Promise<BootstrapPayl
       volume24: Number.isFinite(r.baseVol24) ? r.baseVol24 : 0,
       k: { t: rows.map((x) => x[0]), o: rows.map((x) => x[1]), c: rows.map((x) => x[2]), a: rows.map((x) => x[3]) },
     });
-  });
-  // A venue that answered the list but failed most klines (rate limit, block) isn't good enough.
-  if (symbols.length < Math.min(20, top.length / 2)) throw new Error(`${v.source}: only ${symbols.length}/${top.length} kline series`);
+  }
   return { generatedAt: Date.now(), interval: "Min5", source: v.source, symbols, failed };
 }
 
@@ -181,6 +190,31 @@ export async function buildBootstrapFallback(): Promise<ScannerFallbackResult> {
     }
   }
   return { payload: null, attempts };
+}
+
+/** Min15 candles of the first venue that answers, for the formation scan. null when none does. */
+export async function fetchFallbackMin15(
+  limit: number,
+  deadline: AbortSignal,
+): Promise<{ source: Venue["source"]; symbols: Array<{ symbol: string; klines: ContractKline[] }> } | null> {
+  for (const v of VENUES) {
+    if (deadline.aborted) break;
+    try {
+      const all = await venueCandles(v, 15, limit, deadline);
+      return {
+        source: v.source,
+        symbols: all
+          .filter((x) => x.bars.length)
+          .map(({ row, bars }) => ({
+            symbol: row.symbol,
+            klines: bars.map(([timestamp, open, close, amount, high, low]) => ({ timestamp, open, high, low, close, vol: 0, amount })),
+          })),
+      };
+    } catch {
+      /* next venue */
+    }
+  }
+  return null;
 }
 
 /**

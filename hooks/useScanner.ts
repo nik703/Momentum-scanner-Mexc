@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { parseFormations } from "@/lib/formationScan";
 import { mexcSocket } from "@/lib/mexcSocket";
 import { loadBoards, onLeave, RESUME_ATTR, saveBoards } from "@/lib/resume";
 import type { SocketStatus } from "@/lib/reconnectingSocket";
@@ -11,6 +12,9 @@ const RECONCILE_MS = 60_000;
 /** On leaving focus mode, catch up with one immediate sync if the last one is older than this. */
 const RESUME_STALE_MS = 45_000;
 const FETCH_TIMEOUT_MS = 20_000;
+const FORMATIONS_MS = 60_000;
+const FORMATIONS_RETRY_MS = 10_000;
+const FORMATIONS_TIMEOUT_MS = 35_000;
 
 function isBootstrapPayload(v: unknown): v is BootstrapPayload {
   if (typeof v !== "object" || v === null) return false;
@@ -59,6 +63,8 @@ export interface ScannerState {
   snap: ReturnType<ScannerStore["getSnapshot"]>;
   /** True from drawer close until the catch-up sync (if one was needed) has landed. */
   resyncing: boolean;
+  /** The last formation scan request failed (it is retried). */
+  formationsFailed: boolean;
 }
 
 /**
@@ -74,7 +80,7 @@ export interface ScannerState {
  * Leaving focus resubscribes sub.tickers, runs one catch-up sync if the last one is older than 45s,
  * and restarts the interval.
  */
-export function useScanner(focusSymbol: string | null): ScannerState {
+export function useScanner(focusSymbol: string | null, formationsOn: boolean): ScannerState {
   const [store] = useState(() => new ScannerStore());
   const [resyncing, setResyncing] = useState(false);
   const focused = focusSymbol !== null;
@@ -218,6 +224,42 @@ export function useScanner(focusSymbol: string | null): ScannerState {
     }
   }, [focused, focusSymbol, store]);
 
+  // ---- formation scan: only while its filter is on, and never while a coin is open ----
+  const [formationsFailed, setFormationsFailed] = useState(false);
+  const formationsActive = formationsOn && !focused;
+  useEffect(() => {
+    if (!formationsActive) return;
+    let ctrl = new AbortController();
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const run = async () => {
+      let ok = document.visibilityState === "hidden"; // nothing to update; look again later
+      if (!ok) {
+        ctrl = new AbortController();
+        const timeout = setTimeout(() => ctrl.abort(), FORMATIONS_TIMEOUT_MS);
+        try {
+          const res = await fetch("/api/formations", { signal: ctrl.signal });
+          const p = res.ok ? parseFormations(await res.json()) : null;
+          if (p) store.applyFormations(p);
+          ok = p !== null;
+        } catch {
+          /* retried below */
+        } finally {
+          clearTimeout(timeout);
+        }
+        if (stopped) return;
+        setFormationsFailed(!ok);
+      }
+      timer = setTimeout(run, ok ? FORMATIONS_MS : FORMATIONS_RETRY_MS);
+    };
+    void run();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [formationsActive, store]);
+
   const snap = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  return { snap, resyncing };
+  return { snap, resyncing, formationsFailed };
 }

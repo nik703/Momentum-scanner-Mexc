@@ -20,6 +20,7 @@ Top Gainers and Top Losers cover the 150 MEXC contracts with the highest 24h tur
 | --- | --- |
 | **15M / 30M / 1H** | The window for price move, volume % and volume $. |
 | **24H VOL** | Hides contracts below $1M, $5M or $25M of 24h turnover, then re-ranks the rest. |
+| **FORM** | Shows only contracts inside a [chart formation](#chart-formations) on the current window that hasn't broken out. |
 | **+VOL %** | Hides contracts whose volume % is negative on the current window, then re-ranks the rest. |
 | **Vol % column header** | Sorts by volume change: highest first, lowest first, then back to price move. Rank numbers don't change. |
 | **Search** | Filters the boards as you type, and looks up any active MEXC contract, including those outside the top 150. |
@@ -33,9 +34,9 @@ Tap a row or a search result to open the contract.
 A 520px side panel on desktop, full screen on phones.
 
 - **Price strip:** live price, 24h change, mark, index, funding and 24h turnover. A `HIST` tag names the exchange the chart history came from (hidden on very narrow screens).
-- **Timeframes:** `1W 1D 12H 4H 1H 30M 15M 5M 3M 1M 10S 1S`. One choice drives the chart, the flow bias and formation detection.
+- **Timeframes:** `1W 1D 12H 4H 1H 30M 15M 5M 3M 1M 10S 1S`. One choice drives the chart, the flow bias and formation detection. A gold button marks a timeframe where price is inside a formation that hasn't broken out.
 - **Flow bias:** a score from −50 (bearish) to +50 (bullish) over the last 15 candles of the chosen timeframe.
-- **Formations:** detected wedges, triangles, channels and ranges, with an estimated breakout target.
+- **Formations:** detected wedges, triangles, channels and ranges, with an estimated breakout target, or `BROKE OUT ↑` / `↓` once price has left the pattern.
 - **Chart:** drag to pan; scroll, pinch or use `−` / `+` to zoom. `100%` resets the zoom and returns to live.
 - **Liquidations:** forced liquidations of the same coin on eight other exchanges. Longs are purple and shorts are yellow on the chart. The panel shows 15-minute totals: longs in red on the left, shorts in green on the right.
 
@@ -55,6 +56,7 @@ The flow bias and formations are rule-based estimates, not predictions.
 | Smoothing for 10S and 1S candles | Contract page | On |
 | Background price | Contract page | On |
 | Chart formations | Contract page | On |
+| Formation highlights (gold timeframe buttons) | Contract page | On |
 
 Settings are saved in the browser. One volume level controls the top 10 chime and the liquidation pings. Browsers block sound until you interact with the page; the status bar shows `AUDIO LOCKED` until then.
 
@@ -87,7 +89,7 @@ npm run dev         # http://localhost:3000
 | Command | What it does |
 | --- | --- |
 | `npm run build` / `npm start` | Production build and server |
-| `npm test` | Unit tests: window metrics, alerts, flow bias, session resume |
+| `npm test` | Unit tests: window metrics, alerts, flow bias, formations, session resume |
 | `npm run verify` | Checks of the bias engine, liquidation parsers and data handling |
 | `npm run typecheck` | TypeScript |
 | `npm run lint` | ESLint, no warnings allowed |
@@ -142,6 +144,7 @@ The header price, the price line and the live candle always use the same price: 
 | Route | Returns |
 | --- | --- |
 | `GET /api/scanner` | Top 150 contracts with 24 five-minute candles each |
+| `GET /api/formations` | Contracts in the top 150 with an unbroken formation on 15M, 30M or 1H, and its lines. Requested only while **FORM** is on |
 | `GET /api/symbols` | Every active USDT perpetual, for search |
 | `GET /api/contract/{symbol}` | 1m candles, ticker, contract details and recent trades |
 | `GET /api/contract/{symbol}?tf=4h` | 60 candles; `tf` is one of `1m 3m 5m 15m 30m 1h 4h 12h 1d 1w` (`1m` returns the full response above) |
@@ -165,8 +168,8 @@ Between syncs, new turnover is taken from the increase in MEXC's 24h figure.
 ### Top 10 alerts
 
 - An alert fires when a contract reaches ranks 1–10 and wasn't already in the top 15. A coin bouncing between 9th and 13th doesn't repeat.
-- Changing the window or a volume filter resets the list silently. So do a first load, a resumed session and closing a contract.
-- With **+VOL %** on, a coin hidden while its volume % is between −10% and 0 doesn't alert again when it returns.
+- Changing the window or a filter resets the list silently. So do a first load, a resumed session and closing a contract.
+- With **+VOL %** on, a coin hidden while its volume % is between −10% and 0 doesn't alert again when it returns. The same goes for a coin that leaves its formation and comes back while **FORM** is on.
 - Chimes are at least 1.5 seconds apart. None play while the feed is disconnected or a contract is open.
 - Alerts use the full ranking, whatever the row count or search.
 
@@ -209,6 +212,11 @@ Formations are detected on 1M and longer; 10S and 1S are too noisy.
 4. Estimate the breakout. The flow bias sets the direction when it is ±5 or stronger; otherwise the pattern's usual direction does. The target is 0.75 × the pattern's starting height from the trigger, kept between 1.2 and 4.5 ATRs.
 
 Confidence is **high** when the pattern and the bias agree and the bias is at least 14, **moderate** when the bias is at least 8, and **low** otherwise. The thresholds are in `lib/formations.ts`.
+
+**Breakouts.** A formation counts as broken out once a candle has closed outside its lines since the pattern formed, or while the live price is outside them. Wicks don't count, and there is a margin of 0.1 ATR. The chart then keeps the lines but drops the estimate.
+
+- **FORM** uses a scan of 15-minute candles, folded to the three windows. The server repeats it about every 3 minutes, so a new pattern can take around 5 minutes to appear. Live prices are checked continuously, so a breakout removes a coin at once.
+- **Gold buttons** are checked every second. The timeframes you aren't viewing load in the background after the page opens; turning the setting off stops that.
 
 ## Liquidation sources
 
@@ -260,7 +268,7 @@ The app identifies itself honestly and doesn't imitate a browser to get around a
 
 | Path | Contents |
 | --- | --- |
-| `app/api/` | The three API routes |
+| `app/api/` | The four API routes |
 | `app/layout.tsx` | Inline script that applies the theme and session resume before first paint |
 | `components/Scanner.tsx` | Main page: filters, ranking and shortcuts |
 | `components/ContractDrawer.tsx` | Contract page |
@@ -275,6 +283,7 @@ The app identifies itself honestly and doesn't imitate a browser to get around a
 | `lib/contractFeed.ts`, `lib/candles.ts` | Live data for the open contract and candle building |
 | `lib/timeframes.ts`, `lib/tfCandles.ts` | Timeframes, exchange intervals and the candle cache |
 | `lib/biasScore.ts`, `lib/formations.ts` | Flow bias and formation detection |
+| `lib/formationScan.ts`, `lib/server/formations.ts`, `hooks/useFormationHighlights.ts` | Formation filter and gold timeframe buttons |
 | `lib/liqSources.ts`, `lib/liquidations.ts`, `lib/liquidationFeed.ts` | Liquidation connections, parsing and totals |
 | `lib/resume.ts` | Saving and restoring a session |
 | `lib/server/`, `lib/contractHistory.ts`, `lib/clientContractFallback.ts` | Upstream requests and fallbacks |

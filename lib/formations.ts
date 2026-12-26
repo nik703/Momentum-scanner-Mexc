@@ -15,15 +15,20 @@ import type { Candle } from "./types.ts";
  * Pure and allocation-light: ~50 candles in, well under a millisecond.
  */
 
-export type FormationPattern =
-  | "FALLING WEDGE"
-  | "RISING WEDGE"
-  | "SYMMETRICAL TRIANGLE"
-  | "ASCENDING TRIANGLE"
-  | "DESCENDING TRIANGLE"
-  | "ASCENDING CHANNEL"
-  | "DESCENDING CHANNEL"
-  | "HORIZONTAL RANGE";
+export const FORMATION_PATTERNS = [
+  "FALLING WEDGE",
+  "RISING WEDGE",
+  "SYMMETRICAL TRIANGLE",
+  "ASCENDING TRIANGLE",
+  "DESCENDING TRIANGLE",
+  "ASCENDING CHANNEL",
+  "DESCENDING CHANNEL",
+  "HORIZONTAL RANGE",
+] as const;
+export type FormationPattern = (typeof FORMATION_PATTERNS)[number];
+
+/** Which rail price left through. */
+export type Breakout = "UP" | "DOWN";
 
 export type FormationDirection = "BULLISH" | "BEARISH";
 export type FormationConfidence = "HIGH" | "MODERATE" | "LOW";
@@ -45,6 +50,13 @@ export interface Formation {
   pattern: FormationPattern;
   direction: FormationDirection;
   confidence: FormationConfidence;
+  /**
+   * Set once a candle has closed outside the rails since the pattern formed, or while the live price
+   * is outside. null = still intact. Wicks through a rail don't count.
+   */
+  brokeOut: Breakout | null;
+  /** Margin past a rail (price) that still counts as inside. */
+  tol: number;
   /** Classical (pattern-only) direction, before the flow bias. */
   classical: FormationDirection;
   upper: Rail;
@@ -80,7 +92,7 @@ export interface FormationOptions {
   intervalMs?: number;
   /** Evaluation time (ms). Default: Date.now(). */
   now?: number;
-  /** Live price for targetPct (default: last close). */
+  /** Live price for targetPct and the breakout check (default: last close). */
   currentPrice?: number;
 }
 
@@ -89,6 +101,13 @@ const MAX_PIVOTS = 5;
 const MIN_PIVOTS = 3;
 
 export const railAt = (r: Rail, i: number): number => r.m * i + r.b;
+
+/** Side of the rails `price` is on at bar `i`, or null while it is inside them (± `tol`). */
+export function outsideRails(upper: Rail, lower: Rail, i: number, price: number, tol: number): Breakout | null {
+  if (price > railAt(upper, i) + tol) return "UP";
+  if (price < railAt(lower, i) - tol) return "DOWN";
+  return null;
+}
 
 /** Mean true range over the last `n` candles (Wilder TR, simple mean). 0 for < 2 candles. */
 export function averageTrueRange(candles: readonly Candle[], n = 14): number {
@@ -236,6 +255,17 @@ export function detectChartFormation(
   const invalid = bull ? railAt(lower, lastIndex) : railAt(upper, lastIndex);
   const current = opts.currentPrice && opts.currentPrice > 0 ? opts.currentPrice : win[lastIndex].c;
 
+  // Intact or broken out? The pattern exists from the third pivot on each side; closed candles after
+  // that count, then the live price on the bar that is forming now.
+  const formedAt = Math.max(highs[MIN_PIVOTS - 1].i, lows[MIN_PIVOTS - 1].i);
+  const step = opts.intervalMs ?? 0;
+  const forming = step > 0 && (opts.now ?? Date.now()) < win[lastIndex].t + step;
+  let brokeOut: Breakout | null = null;
+  for (let i = formedAt + 1; i <= (forming ? lastIndex - 1 : lastIndex); i++) {
+    brokeOut = outsideRails(upper, lower, i, win[i].c, tol) ?? brokeOut;
+  }
+  brokeOut = outsideRails(upper, lower, src === candles ? lastIndex : lastIndex + 1, current, tol) ?? brokeOut;
+
   const netSign: FormationDirection | null = net > 0 ? "BULLISH" : net < 0 ? "BEARISH" : null;
   const absNet = Math.abs(net);
   const confidence: FormationConfidence =
@@ -248,6 +278,8 @@ export function detectChartFormation(
     pattern,
     direction,
     confidence,
+    brokeOut,
+    tol,
     classical,
     upper,
     lower,

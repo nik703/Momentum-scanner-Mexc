@@ -1,3 +1,5 @@
+import type { FormationPattern } from "./formations.ts";
+
 /** Wire format returned by GET /api/scanner. */
 export interface BootstrapCandles {
   /** Candle open time, epoch ms. */
@@ -52,6 +54,10 @@ export interface TfMetrics {
   turnover: number;
   /** % change of window turnover vs baseline, null when baseline history is missing. */
   volChange: number | null;
+  /** Intact chart formation on this timeframe, with the live price inside it. Absent = none (or not scanned). */
+  formation?: FormationPattern;
+  /** A scanned formation that the live price is currently outside of. */
+  formationLeft?: boolean;
 }
 
 export interface ScannerRow {

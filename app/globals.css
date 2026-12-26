@@ -21,6 +21,9 @@
   --loss-tint: #ef44441a;
   --alert: #f59e0b;
   --alert-tint: #f59e0b1f;
+  /* Chart formations: filter toggle and timeframe buttons */
+  --gold: #d9b13b;
+  --gold-tint: #d9b13b1f;
   --ring: #8b949e;
   /* Chart: neutral volume fill + liquidation overlay (longs liquidated = purple, shorts = yellow) */
   --vol-fill: rgba(148, 163, 184, 0.24);
@@ -47,6 +50,8 @@
   --loss-tint: #dc262614;
   --alert: #b45309;
   --alert-tint: #b4530914;
+  --gold: #8f6a00;
+  --gold-tint: #c8960021;
   --ring: #475569;
   --vol-fill: rgba(100, 116, 139, 0.22);
   --liq-long: #9333ea;
@@ -71,6 +76,8 @@
   --color-loss-tint: var(--loss-tint);
   --color-alert: var(--alert);
   --color-alert-tint: var(--alert-tint);
+  --color-gold: var(--gold);
+  --color-gold-tint: var(--gold-tint);
   --color-liq-long: var(--liq-long);
   --color-liq-short: var(--liq-short);
   --color-bias-price-pos: var(--bias-price-pos);

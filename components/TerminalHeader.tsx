@@ -25,6 +25,9 @@ interface Props {
   /** Hide contracts whose volume % (for the active timeframe) is negative. */
   positiveVolOnly: boolean;
   onPositiveVolOnly: (v: boolean) => void;
+  /** Show only contracts inside an unbroken chart formation on the active timeframe. */
+  formationsOnly: boolean;
+  onFormationsOnly: (v: boolean) => void;
   query: string;
   onQuery: (q: string) => void;
   theme: Theme;
@@ -38,28 +41,42 @@ interface Props {
 function VolumeFilter(p: Pick<Props, "minVolume" | "onMinVolume">) {
   return (
     <div className="flex items-center gap-1.5">
-      <span className="text-[10px] font-medium uppercase tracking-wider text-fg-3">24h Vol</span>
+      {/* The narrowest phones need the room for the filter toggles. */}
+      <span className="hidden whitespace-nowrap text-[10px] font-medium uppercase tracking-wider text-fg-3 min-[380px]:inline">24h Vol</span>
       <SegmentedControl label="Minimum 24h volume" value={p.minVolume} onChange={p.onMinVolume} options={MIN_VOL_OPTS} mono />
     </div>
   );
 }
 
-function PositiveVolToggle({ positiveVolOnly: on, onPositiveVolOnly }: Pick<Props, "positiveVolOnly" | "onPositiveVolOnly">) {
+const TOGGLE = "num inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[3px] border px-2 text-[11.5px] font-medium transition-colors";
+const TOGGLE_OFF = "border-line text-fg-2 hover:text-fg";
+
+function FilterToggles(p: Pick<Props, "positiveVolOnly" | "onPositiveVolOnly" | "formationsOnly" | "onFormationsOnly">) {
   return (
-    <button
-      type="button"
-      aria-pressed={on}
-      aria-label="Hide negative volume %"
-      title="Hide contracts with a negative volume % on the current timeframe"
-      data-testid="positive-vol"
-      onClick={() => onPositiveVolOnly(!on)}
-      className={cx(
-        "num inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[3px] border px-2 text-[11.5px] font-medium transition-colors",
-        on ? "border-gain bg-gain-tint text-gain" : "border-line text-fg-2 hover:text-fg",
-      )}
-    >
-      +VOL %
-    </button>
+    <div className="flex items-center gap-1.5">
+      <button
+        type="button"
+        aria-pressed={p.formationsOnly}
+        aria-label="Only coins in a chart formation"
+        title="Show only contracts inside a wedge, triangle, channel or range on the current timeframe that hasn't broken out"
+        data-testid="formations-only"
+        onClick={() => p.onFormationsOnly(!p.formationsOnly)}
+        className={cx(TOGGLE, p.formationsOnly ? "border-gold bg-gold-tint text-gold" : TOGGLE_OFF)}
+      >
+        FORM
+      </button>
+      <button
+        type="button"
+        aria-pressed={p.positiveVolOnly}
+        aria-label="Hide negative volume %"
+        title="Hide contracts with a negative volume % on the current timeframe"
+        data-testid="positive-vol"
+        onClick={() => p.onPositiveVolOnly(!p.positiveVolOnly)}
+        className={cx(TOGGLE, p.positiveVolOnly ? "border-gain bg-gain-tint text-gain" : TOGGLE_OFF)}
+      >
+        +VOL %
+      </button>
+    </div>
   );
 }
 
@@ -95,7 +112,7 @@ export function TerminalHeader(p: Props) {
 
         <div className="hidden items-center gap-3 lg:flex">
           <VolumeFilter {...p} />
-          <PositiveVolToggle {...p} />
+          <FilterToggles {...p} />
         </div>
 
         {/* One lookup at every width: it fills the gap between the timeframe and the cog. */}
@@ -141,7 +158,7 @@ export function TerminalHeader(p: Props) {
       <div className="relative z-[25] flex flex-wrap items-center gap-2 border-b border-line bg-panel px-2 py-1.5 sm:px-3 lg:hidden">
         <VolumeFilter {...p} />
         <div className="ml-auto flex">
-          <PositiveVolToggle {...p} />
+          <FilterToggles {...p} />
         </div>
       </div>
     </>

@@ -138,6 +138,9 @@ export const useBgPriceSetting = () => useBoolSetting("mexc_chart_bg_price", tru
 export const CHART_FORMATIONS_KEY = "mexc_chart_formations";
 export const useChartFormationsSetting = () => useBoolSetting(CHART_FORMATIONS_KEY, true);
 
+/** Gold timeframe buttons where an unbroken formation is found. Off also stops the background checks. Default ON. */
+export const useFormationHighlightsSetting = () => useBoolSetting("mexc_formation_highlights", true);
+
 /** Drawer timeframe: chart, flow bias and formations (buttons above the chart). Default 15m; junk storage falls back to it. */
 export const BIAS_TF_KEY = "mexc_bias_timeframe";
 export function useChartTimeframe(): [ChartTf, (v: ChartTf) => void] {
