@@ -1,64 +1,66 @@
 import { SCAN_CANDLES, scanFormations, type FormationsPayload } from "../formationScan.ts";
-import { fetchMin15, mapLimit } from "../mexc.ts";
+import { fetchMin15 } from "../mexc.ts";
 import type { BootstrapSource, ContractKline } from "../types.ts";
-import { fetchFallbackMin15 } from "./scannerFallback.ts";
-import { getUniverse } from "./universe.ts";
-import { UpstreamError } from "./upstream.ts";
+import { fetchFallbackMin15, fillFromVenues } from "./scannerFallback.ts";
+import { topTickers } from "./scannerPool.ts";
+import { SeriesPool } from "./seriesPool.ts";
 
-const TOP_N = 150;
-/** Gentler than the scanner's 15: this runs every few minutes and nobody waits on it but the filter. */
-const CONCURRENCY = 6;
-const MEXC_BUDGET_MS = 16_000;
-/** Everything, inside the route's 30s maxDuration. */
-const TOTAL_BUDGET_MS = 27_000;
-/** Refusals (403 / 429) after which the rest of the MEXC requests are cancelled. */
-const MAX_REFUSALS = 3;
+/** How long a scan waits for contracts that have no candles yet. */
+const WAIT_MS = 10_000;
+/** Refreshing continues after the response, inside the route's 30s maxDuration. */
+const REFRESH_BUDGET_MS = 25_000;
 /** Other venues trade a few basis points away from MEXC. */
 const FOREIGN_TOL = 0.001;
 
-type Series = Array<{ symbol: string; klines: ContractKline[] }>;
+const pool = new SeriesPool<ContractKline[]>({
+  freshMs: 90_000,
+  keepMs: 8 * 60_000,
+  priority: 2,
+  fetch: (symbol, signal) => fetchMin15(symbol, SCAN_CANDLES, signal),
+});
 
-async function fromMexc(deadline: AbortSignal): Promise<Series> {
-  const top = (await getUniverse())
-    .filter((x) => x.amount24 > 0)
-    .sort((a, b) => b.amount24 - a.amount24)
-    .slice(0, TOP_N);
-  const stop = new AbortController();
-  const signal = AbortSignal.any([deadline, AbortSignal.timeout(MEXC_BUDGET_MS), stop.signal]);
-  let refusals = 0;
-  const res = await mapLimit(top, CONCURRENCY, async (x) => {
-    signal.throwIfAborted();
-    try {
-      return { symbol: x.symbol, klines: await fetchMin15(x.symbol, SCAN_CANDLES, signal) };
-    } catch (e) {
-      if (e instanceof UpstreamError && (e.httpStatus === 403 || e.httpStatus === 429) && ++refusals >= MAX_REFUSALS) stop.abort();
-      throw e;
-    }
-  });
-  const ok = res.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
-  if (!top.length || ok.length < top.length * 0.6) throw new Error(`MEXC: only ${ok.length}/${top.length} kline series`);
-  return ok;
+export interface FormationsBuild {
+  payload: FormationsPayload;
+  /** Refresh still running: keep the function alive for it. */
+  background: Promise<unknown>;
 }
 
-/** Scans the top contracts for intact formations: MEXC candles, or another venue's if MEXC refuses. */
-export async function buildFormations(): Promise<FormationsPayload> {
-  const deadline = AbortSignal.timeout(TOTAL_BUDGET_MS);
+/** Scans the top contracts for intact formations. Contracts MEXC hasn't answered for yet use another exchange's candles. */
+export async function buildFormations(): Promise<FormationsBuild> {
   let source: BootstrapSource = "MEXC";
-  let series: Series;
-  try {
-    series = await fromMexc(deadline);
-  } catch (e) {
-    console.warn(`[api/formations] MEXC failed: ${e instanceof Error ? e.message : String(e)}`);
-    const fb = await fetchFallbackMin15(SCAN_CANDLES, deadline);
-    if (!fb) throw e;
+  let series: Array<{ symbol: string; klines: ContractKline[]; tol: number }>;
+  let background: Promise<unknown> = Promise.resolve();
+  const signal = AbortSignal.timeout(REFRESH_BUDGET_MS);
+  const top = await topTickers().catch(() => null);
+  if (top?.length) {
+    const symbols = top.map((t) => t.symbol);
+    const price = new Map(top.map((t) => [t.symbol, t.lastPrice]));
+    const jobs: Promise<unknown>[] = [pool.refresh(symbols, signal)];
+    if (pool.missing().length) {
+      jobs.push(
+        fillFromVenues(() => pool.missing(), (s) => price.get(s) ?? null, 15, SCAN_CANDLES, signal, (row, bars, via) =>
+          pool.standIn(row.symbol, bars.map(([timestamp, open, close, amount, high, low]) => ({ timestamp, open, high, low, close, vol: 0, amount })), via),
+        ),
+      );
+    }
+    background = Promise.all(jobs);
+    await pool.complete(WAIT_MS, background);
+    series = symbols.flatMap((symbol) => {
+      const e = pool.get(symbol);
+      return e ? [{ symbol, klines: e.value, tol: e.via === "MEXC" ? 0 : FOREIGN_TOL }] : [];
+    });
+  } else {
+    const fb = await fetchFallbackMin15(SCAN_CANDLES, signal);
+    if (!fb) throw new Error("no exchange answered");
     source = fb.source;
-    series = fb.symbols;
+    series = fb.symbols.map((s) => ({ ...s, tol: FOREIGN_TOL }));
   }
+  if (!series.length) throw new Error("no candle series");
   const now = Date.now();
   const symbols: FormationsPayload["symbols"] = {};
-  for (const { symbol, klines } of series) {
-    const f = scanFormations(klines, now, source === "MEXC" ? 0 : FOREIGN_TOL);
+  for (const { symbol, klines, tol } of series) {
+    const f = scanFormations(klines, now, tol);
     if (Object.keys(f).length) symbols[symbol] = f;
   }
-  return { generatedAt: now, source, scanned: series.length, symbols };
+  return { payload: { generatedAt: now, source, scanned: series.length, symbols }, background };
 }

@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test lib/*.test.ts",
+    "test": "node --experimental-strip-types --test lib/*.test.ts lib/server/*.test.ts",
     "lint": "eslint . --max-warnings=0",
     "verify": "tsx scripts/verify-features.ts"
   },

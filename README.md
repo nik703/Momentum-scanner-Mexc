@@ -89,14 +89,14 @@ npm run dev         # http://localhost:3000
 | Command | What it does |
 | --- | --- |
 | `npm run build` / `npm start` | Production build and server |
-| `npm test` | Unit tests: window metrics, alerts, flow bias, formations, session resume |
+| `npm test` | Unit tests: window metrics, alerts, flow bias, formations, request pacing, session resume |
 | `npm run verify` | Checks of the bias engine, liquidation parsers and data handling |
 | `npm run typecheck` | TypeScript |
 | `npm run lint` | ESLint, no warnings allowed |
 
 **Deploying.** Import the repository at [vercel.com/new](https://vercel.com/new), or run `npx vercel --prod`. There is nothing to configure. The live site is connected to this repository, so a push to the default branch deploys it.
 
-The API routes ask Vercel for European regions (`arn1`, `fra1`, `lhr1`), because Binance and Bybit, two of the fallbacks, refuse US addresses.
+The API runs in Frankfurt (`regions` in `vercel.json`), because Binance and Bybit, two of the fallbacks, refuse US addresses.
 
 ## How it works
 
@@ -108,11 +108,21 @@ Browser ── GET /api/scanner ──► Vercel function ──► MEXC REST
             live tickers
 ```
 
-1. `/api/scanner` supplies the candle history. It is fetched again every 60 seconds, when the tab becomes visible, and after a reconnect.
+1. `/api/scanner` supplies the candle history. See [MEXC's request limit](#mexcs-request-limit) for how it is collected. It is fetched again every 60 seconds, when the tab becomes visible, and after a reconnect.
 2. The browser's MEXC WebSocket supplies live prices and turnover in between.
 3. Metrics for all three windows are computed together, so switching windows only re-sorts data already in memory.
 
 The app uses **one** MEXC WebSocket (`lib/mexcSocket.ts`), with a heartbeat, reconnect backoff, and automatic resubscription.
+
+### MEXC's request limit
+
+MEXC allows about 20 candle requests per 2 seconds from one address, and a full board needs 150. So:
+
+- **Paced:** every candle request goes through one queue (`lib/server/pacer.ts`). A coin someone just opened goes first, then the leaderboards, then the formation scan. If MEXC still answers "too frequent" (code 510), the queue pauses for a moment and retries.
+- **Remembered:** the server keeps each contract's last candles (`lib/server/seriesPool.ts`). It answers from those and carries on refreshing after the response, oldest first. A full pass takes about 20 seconds.
+- **Gaps filled:** contracts without candles, as after a cold start, use another exchange's until MEXC's arrive. Those are scaled to MEXC's price and turnover, and skipped if the price differs by more than 3%.
+
+The `X-Bootstrap-Stats` response header shows where the candles came from.
 
 ### One coin at a time
 
@@ -215,7 +225,7 @@ Confidence is **high** when the pattern and the bias agree and the bias is at le
 
 **Breakouts.** A formation counts as broken out once a candle has closed outside its lines since the pattern formed, or while the live price is outside them. Wicks don't count, and there is a margin of 0.1 ATR. The chart then keeps the lines but drops the estimate.
 
-- **FORM** uses a scan of 15-minute candles, folded to the three windows. The server repeats it about every 3 minutes, so a new pattern can take around 5 minutes to appear. Live prices are checked continuously, so a breakout removes a coin at once.
+- **FORM** uses a scan of 15-minute candles, folded to the three windows. The server repeats it about every 2 minutes, so a new pattern can take around 5 minutes to appear. Live prices are checked continuously, so a breakout removes a coin at once.
 - **Gold buttons** are checked every second. The timeframes you aren't viewing load in the background after the page opens; turning the setting off stops that.
 
 ## Liquidation sources
@@ -247,7 +257,7 @@ MEXC sometimes refuses requests from cloud servers with HTTP 403. The live WebSo
 | Data | Fallback order |
 | --- | --- |
 | **Contract history** | Bybit → Binance → OKX → Gate.io from the server, then the same order from your browser, then live data only |
-| **Leaderboards** | A MEXC snapshot under 3 minutes old, then Binance → Bybit → OKX → Gate.io |
+| **Leaderboards, whole list** | A MEXC snapshot under 3 minutes old, then Binance → Bybit → OKX → Gate.io |
 | **Search list** | Binance → Bybit → OKX → Gate.io |
 
 - **It is labelled.** The contract page shows `HIST: BYBIT` or similar, or `MEXC LIVE ONLY`. The status bar shows `BASELINE BINANCE` or similar.
@@ -286,6 +296,7 @@ The app identifies itself honestly and doesn't imitate a browser to get around a
 | `lib/formationScan.ts`, `lib/server/formations.ts`, `hooks/useFormationHighlights.ts` | Formation filter and gold timeframe buttons |
 | `lib/liqSources.ts`, `lib/liquidations.ts`, `lib/liquidationFeed.ts` | Liquidation connections, parsing and totals |
 | `lib/resume.ts` | Saving and restoring a session |
+| `lib/server/pacer.ts`, `lib/server/seriesPool.ts`, `lib/server/scannerPool.ts` | Paced MEXC requests and the stored leaderboard candles |
 | `lib/server/`, `lib/contractHistory.ts`, `lib/clientContractFallback.ts` | Upstream requests and fallbacks |
 | `lib/sanitize.ts` | Validation of outside data |
 | `scripts/verify-features.ts` | The `npm run verify` checks |

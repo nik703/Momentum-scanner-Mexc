@@ -192,6 +192,52 @@ export async function buildBootstrapFallback(): Promise<ScannerFallbackResult> {
   return { payload: null, attempts };
 }
 
+/** A stand-in must be the same coin: some tickers mean different coins on different exchanges. */
+const MAX_PRICE_GAP = 0.03;
+
+/**
+ * Candles for the contracts in `want()` from the other exchanges, each trying what the previous one
+ * didn't have. Prices are scaled to MEXC's last price. `want` is re-read before every request, so
+ * nothing is fetched that arrived from MEXC meanwhile. Never rejects.
+ */
+export async function fillFromVenues(
+  want: () => readonly string[],
+  mexcPrice: (symbol: string) => number | null,
+  minutes: 5 | 15,
+  limit: number,
+  signal: AbortSignal,
+  onBars: (row: Row, bars: Bar[], source: Venue["source"]) => void,
+): Promise<void> {
+  for (const v of VENUES) {
+    if (signal.aborted || !want().length) return;
+    const get = (url: string) => fetchJsonStatus(url, { timeoutMs: TIMEOUT_MS, signal, label: v.source, maxBytes: 8 * 1024 * 1024 });
+    try {
+      const list = await get(v.list);
+      if (list.status !== 200) continue;
+      const wanted = new Set(want());
+      const rows = v.parseList(list.body).filter((r) => {
+        const px = mexcPrice(r.symbol);
+        return wanted.delete(r.symbol) && px !== null && r.turnover24 > 0 && Math.abs(px / r.last - 1) <= MAX_PRICE_GAP;
+      });
+      let refused = 0;
+      await mapLimit(rows, v.concurrency, async (r) => {
+        if (signal.aborted || refused >= 5 || !want().includes(r.symbol)) return;
+        const res = await get(v.klines(r.venueSymbol, minutes, limit));
+        if (res.status !== 200) return void refused++;
+        const f = mexcPrice(r.symbol)! / r.last;
+        const bars = v
+          .parseKlines(res.body)
+          .sort((a, b) => a[0] - b[0])
+          .slice(-limit)
+          .map(([t, o, c, a, h, l]): Bar => [t, o * f, c * f, a, h * f, l * f]);
+        if (bars.length) onBars(r, bars, v.source);
+      });
+    } catch {
+      /* next exchange */
+    }
+  }
+}
+
 /** Min15 candles of the first venue that answers, for the formation scan. null when none does. */
 export async function fetchFallbackMin15(
   limit: number,

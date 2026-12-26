@@ -16,7 +16,6 @@ export const runtime = "nodejs";
  * Run upstream requests from European edge regions (Stockholm, Frankfurt, London) rather than the
  * US default: Binance Futures and Bybit refuse US IPs (HTTP 451 / CloudFront 403).
  */
-export const preferredRegion = ["arn1", "fra1", "lhr1"];
 export const dynamic = "force-dynamic";
 export const maxDuration = 15;
 

@@ -1,12 +1,12 @@
-import { buildBootstrap, lastFailures, MexcError } from "@/lib/mexc";
+import { after } from "next/server";
+import { MexcError } from "@/lib/mexc";
 import { clientKey, hasQuery, RateLimiter, rejectQuery, tooMany } from "@/lib/server/http";
 import { buildBootstrapFallback } from "@/lib/server/scannerFallback";
+import { buildScanner } from "@/lib/server/scannerPool";
 import { UpstreamError } from "@/lib/server/upstream";
 import type { BootstrapPayload } from "@/lib/types";
 
 export const runtime = "nodejs";
-/** European edge regions: Binance Futures / Bybit (the fallbacks) refuse US IPs. */
-export const preferredRegion = ["arn1", "fra1", "lhr1"];
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
@@ -17,9 +17,11 @@ const STALE_CACHE_HEADER = "public, s-maxage=5, stale-while-revalidate=10";
 
 // Per-instance memo + in-flight de-duplication. Vercel's CDN absorbs most traffic via s-maxage;
 // this collapses concurrent cache misses on a warm instance into ONE upstream burst, and the memo
-// means at most one ~151-request rebuild per MEMO_MS per instance whatever the request rate.
+// means at most one rebuild per MEMO_MS per instance whatever the request rate. Candles are kept per
+// contract and refreshed at a pace MEXC accepts (lib/server/seriesPool.ts), partly after the response.
 // Query strings are rejected outright (see hasQuery), so `?cb=N` can't even reach this.
 let memo: { at: number; payload: BootstrapPayload } | null = null;
+let stats = "";
 let inflight: Promise<BootstrapPayload> | null = null;
 const MEMO_MS = 10_000;
 /** Per client: 30 in a burst, then 1/s (the app itself polls once a minute). */
@@ -33,12 +35,16 @@ const limiter = new RateLimiter(30, 1);
  */
 async function buildWithFallback(): Promise<BootstrapPayload> {
   try {
-    return await buildBootstrap();
+    const b = await buildScanner();
+    stats = b.stats;
+    after(b.background);
+    return b.payload;
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);
     if (memo && (memo.payload.source ?? "MEXC") === "MEXC" && Date.now() - memo.at < STALE_OK_MS) throw err; // GET serves it stale
     const fb = await buildBootstrapFallback();
     console.warn(`[api/scanner] MEXC failed (${raw}); fallback: ${fb.attempts.join(" ")}`);
+    stats = fb.attempts.join(" ");
     if (fb.payload) return fb.payload;
     throw err;
   }
@@ -66,7 +72,7 @@ export async function GET(req: Request) {
   try {
     const payload = await getPayload();
     return Response.json(payload, {
-      headers: { "Cache-Control": CACHE_HEADER, "X-Bootstrap-Source": payload.source ?? "MEXC", "X-Bootstrap-Failures": lastFailures || "none" },
+      headers: { "Cache-Control": CACHE_HEADER, "X-Bootstrap-Source": payload.source ?? "MEXC", "X-Bootstrap-Stats": stats },
     });
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);

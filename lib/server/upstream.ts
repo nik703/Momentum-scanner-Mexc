@@ -15,12 +15,13 @@ export const UPSTREAM_MAX_BYTES = 4 * 1024 * 1024;
 export type UpstreamFailure = "timeout" | "network" | "http" | "content-type" | "too-large" | "invalid-json";
 
 export class UpstreamError extends Error {
-  constructor(
-    message: string,
-    readonly kind: UpstreamFailure,
-    readonly httpStatus: number | null = null,
-  ) {
+  readonly kind: UpstreamFailure;
+  readonly httpStatus: number | null;
+
+  constructor(message: string, kind: UpstreamFailure, httpStatus: number | null = null) {
     super(message);
+    this.kind = kind;
+    this.httpStatus = httpStatus;
     this.name = "UpstreamError";
   }
 }

@@ -42,6 +42,7 @@ export interface WsTicker {
 }
 
 const FLUSH_MS = 250;
+const KEEP_MISSING_MS = 15 * 60_000;
 
 /**
  * Framework-agnostic store. WebSocket ticks mutate per-symbol state in place
@@ -144,8 +145,15 @@ export class ScannerStore {
       const prev = this.syms.get(s.symbol);
       // Keep the freshest price: a WS tick newer than the snapshot wins.
       const price = prev && (this.meta.lastTickAt ?? 0) > p.generatedAt ? prev.price : s.lastPrice;
+      if (prev && !prev.foreign && s.at !== undefined && prev.at === s.at) {
+        // Same server candles as last time: this state already has every tick since, so keep it.
+        prev.price = price;
+        next.set(s.symbol, prev);
+        continue;
+      }
       const st: SymbolState = {
         symbol: s.symbol,
+        at: s.at,
         price,
         amount24: prev?.amount24 ?? s.amount24,
         volume24: prev?.volume24 ?? s.volume24,
@@ -179,6 +187,10 @@ export class ScannerStore {
       }
       rollCandles(st, Date.now());
       next.set(s.symbol, st);
+    }
+    // A contract whose candles the server couldn't get this time stays, with live prices.
+    if (p.failed > 0) {
+      for (const [sym, prev] of this.syms) if (!next.has(sym) && !prev.foreign && p.generatedAt - (prev.at ?? 0) < KEEP_MISSING_MS) next.set(sym, prev);
     }
     this.syms = next;
     const first = this.meta.bootstrapAt === null;

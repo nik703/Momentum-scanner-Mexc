@@ -19,6 +19,8 @@ export interface BootstrapSymbol {
   amount24: number;
   /** 24h volume in contracts. */
   volume24: number;
+  /** When the candles and 24h figures were fetched. Absent for a fallback-venue payload. */
+  at?: number;
   /** Up to 24 x Min5 candles, oldest first. Last candle is the in-progress one. */
   k: BootstrapCandles;
 }

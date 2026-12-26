@@ -1,29 +1,20 @@
 import type {
-  BootstrapPayload,
-  BootstrapSymbol,
+  BootstrapCandles,
   ContractDetail,
   ContractKline,
   ContractTicker,
   ContractTrade,
   UniverseItem,
 } from "./types.ts";
+import { mexcKlinePacer } from "./server/pacer.ts";
 import { fetchJsonBounded, UpstreamError, UPSTREAM_TIMEOUT_MS } from "./server/upstream.ts";
 import { MAX_QTY, normalizeTimestampMs, priceNum, saneTs } from "./sanitize.ts";
 import { isContractSymbol } from "./symbol.ts";
 import { MEXC_INTERVALS, sourceLimit, toTimeframe, type BiasTimeframe } from "./timeframes.ts";
 
 const BASE = "https://contract.mexc.com/api/v1/contract";
-const TOP_N = 150;
-const CONCURRENCY = 15;
-const KLINE_LIMIT = 24;
-/**
- * Wall-clock budget for one bootstrap build. Each request already times out after 5s, but 150 klines
- * at concurrency 15 with one retry could otherwise take ~100s against a stalled upstream and blow
- * through the function's maxDuration (30s). Klines still pending at the deadline count as failed.
- */
-export const BOOTSTRAP_BUDGET_MS = 20_000;
 
-interface RawTicker {
+export interface RawTicker {
   symbol: string;
   lastPrice: number;
   amount24: number;
@@ -41,13 +32,14 @@ interface RawKline {
 export const MEXC_CONTRACT_NOT_FOUND = 1001;
 
 export class MexcError extends Error {
-  constructor(
-    message: string,
-    /** MEXC business error code (e.g. 1001), or null for transport/HTTP failures. */
-    readonly code: number | null,
-    readonly httpStatus: number | null = null,
-  ) {
+  /** MEXC business error code (e.g. 1001), or null for transport/HTTP failures. */
+  readonly code: number | null;
+  readonly httpStatus: number | null;
+
+  constructor(message: string, code: number | null, httpStatus: number | null = null) {
     super(message);
+    this.code = code;
+    this.httpStatus = httpStatus;
     this.name = "MexcError";
   }
   get notFound(): boolean {
@@ -102,17 +94,25 @@ export async function mapLimit<T, R>(
   return out;
 }
 
-async function fetchKline(symbol: string, deadline: AbortSignal): Promise<RawKline> {
-  const url = `${BASE}/kline/${encodeURIComponent(symbol)}?interval=Min5&limit=${KLINE_LIMIT}`;
-  if (deadline.aborted) throw new MexcError("Bootstrap budget exhausted", null);
-  try {
-    return await getJson<RawKline>(url, deadline);
-  } catch (e) {
-    if (deadline.aborted) throw e;
-    // One retry with a short pause absorbs transient 5xx / rate-limit blips.
-    await new Promise((r) => setTimeout(r, 250));
-    return getJson<RawKline>(url, deadline);
+/** MEXC "requests are too frequent" (business code 510), or HTTP 429. */
+export const isRateLimited = (e: unknown): boolean =>
+  (e instanceof MexcError && e.code === 510) || (e instanceof UpstreamError && e.httpStatus === 429);
+
+/** Min5 candles for the leaderboards, oldest first. The caller paces these requests. */
+export async function fetchKline(symbol: string, limit: number, signal: AbortSignal): Promise<BootstrapCandles> {
+  const k = await getJson<RawKline>(`${BASE}/kline/${encodeURIComponent(symbol)}?interval=Min5&limit=${limit}`, signal);
+  // Every series must be an array of finite numbers, or the contract is skipped (never NaN on the board).
+  if (!k || !isFiniteArray(k.time) || !k.time.length || !isFiniteArray(k.open) || !isFiniteArray(k.close) || !isFiniteArray(k.amount)) {
+    throw new MexcError("MEXC returned an unexpected kline payload", null);
   }
+  const len = Math.min(k.time.length, k.open.length, k.close.length, k.amount.length);
+  const from = Math.max(0, len - limit);
+  return {
+    t: k.time.slice(from, len).map(normalizeTimestampMs),
+    o: k.open.slice(from, len),
+    c: k.close.slice(from, len),
+    a: k.amount.slice(from, len),
+  };
 }
 
 /** Ticker rows with a canonical symbol and finite, positive numbers (anything else is dropped). */
@@ -131,57 +131,9 @@ function validTickers(raw: unknown): RawTickerFull[] {
   );
 }
 
-/** Short label for a failed request, for logs and the X-Bootstrap-Failures header ("http 403", "code 510"). */
-export function failureLabel(e: unknown): string {
-  if (e instanceof UpstreamError) return e.httpStatus !== null && e.kind === "http" ? `http ${e.httpStatus}` : e.kind;
-  if (e instanceof MexcError) return e.code !== null ? `code ${e.code}` : "payload";
-  return "other";
-}
-
-/** Failure counts of the last build, e.g. "http 403 x74". */
-export let lastFailures = "";
-
-export async function buildBootstrap(): Promise<BootstrapPayload> {
-  const deadline = AbortSignal.timeout(BOOTSTRAP_BUDGET_MS);
-  const tickers = validTickers(await getJson<unknown>(`${BASE}/ticker`, deadline));
-  const top = tickers
-    .filter((t) => t.amount24 > 0)
-    .sort((a, b) => b.amount24 - a.amount24)
-    .slice(0, TOP_N);
-
-  const results = await mapLimit(top, CONCURRENCY, (t) => fetchKline(t.symbol, deadline));
-
-  const reasons = new Map<string, number>();
-  for (const r of results) if (r.status === "rejected") reasons.set(failureLabel(r.reason), (reasons.get(failureLabel(r.reason)) ?? 0) + 1);
-  lastFailures = [...reasons].map(([k, n]) => `${k} x${n}`).join(", ");
-
-  const symbols: BootstrapSymbol[] = [];
-  let failed = 0;
-  results.forEach((r, i) => {
-    const tk = top[i];
-    const k = r.status === "fulfilled" ? r.value : null;
-    // Every series must be an array of finite numbers, or the contract is skipped (never NaN on the board).
-    if (!k || !isFiniteArray(k.time) || !k.time.length || !isFiniteArray(k.open) || !isFiniteArray(k.close) || !isFiniteArray(k.amount)) {
-      failed++;
-      return;
-    }
-    const len = Math.min(k.time.length, k.open.length, k.close.length, k.amount.length);
-    const from = Math.max(0, len - KLINE_LIMIT);
-    symbols.push({
-      symbol: tk.symbol,
-      lastPrice: tk.lastPrice,
-      amount24: tk.amount24,
-      volume24: Number.isFinite(tk.volume24) ? tk.volume24 : 0,
-      k: {
-        t: k.time.slice(from, len).map(normalizeTimestampMs),
-        o: k.open.slice(from, len),
-        c: k.close.slice(from, len),
-        a: k.amount.slice(from, len),
-      },
-    });
-  });
-
-  return { generatedAt: Date.now(), interval: "Min5", symbols, failed };
+/** Every contract's 24h figures and last price, in one request. */
+export async function fetchTickers(): Promise<RawTicker[]> {
+  return validTickers(await getJson<unknown>(`${BASE}/ticker`)).map((t) => ({ ...t, volume24: Number.isFinite(t.volume24) ? t.volume24 : 0 }));
 }
 
 /* ------------------------------------------------------------------ */
@@ -219,13 +171,18 @@ const num = (v: unknown, fallback = 0): number => (typeof v === "number" && Numb
  */
 /** getJson with one short retry for transient failures. A definitive "not found" is never retried. */
 async function getJsonRetry<T>(url: string, timeoutMs: number): Promise<T> {
+  // Candles share one paced queue, in which an opened coin goes first.
+  const slot = () => (url.includes("/kline/") ? mexcKlinePacer.take(0) : undefined);
+  await slot();
   try {
     return await getJson<T>(url, undefined, timeoutMs);
   } catch (e) {
     // A definitive "not found" and an HTTP 403/451 block are never retried: fail over instead.
     if (e instanceof MexcError && e.notFound) throw e;
     if (e instanceof UpstreamError && (e.httpStatus === 403 || e.httpStatus === 451)) throw e;
+    if (isRateLimited(e)) mexcKlinePacer.backOff(500);
     await new Promise((r) => setTimeout(r, 300));
+    await slot();
     return getJson<T>(url, undefined, timeoutMs);
   }
 }
@@ -303,7 +260,7 @@ function parseMexcKlines(k: RawKlineFull, cap: number): ContractKline[] {
   return klines;
 }
 
-/** One contract's Min15 candles for the formation scan. No retry: a refusal must not be hammered. */
+/** One contract's Min15 candles for the formation scan. The caller paces these requests. */
 export async function fetchMin15(symbol: string, limit: number, signal: AbortSignal): Promise<ContractKline[]> {
   return parseMexcKlines(await getJson<RawKlineFull>(`${BASE}/kline/${encodeURIComponent(symbol)}?interval=Min15&limit=${limit}`, signal), limit);
 }

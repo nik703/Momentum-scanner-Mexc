@@ -8,8 +8,6 @@ import type { UniverseItem } from "@/lib/types";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 15;
-/** European edge regions: the venue fallbacks refuse US IPs. */
-export const preferredRegion = ["arn1", "fra1", "lhr1"];
 
 /** Venue-sourced lookup list used while MEXC's ticker list is unavailable (60s per instance). */
 let fallbackMemo: { at: number; items: UniverseItem[]; source: string } | null = null;

@@ -20,6 +20,8 @@ export interface SymbolState {
   anchorVolume24: number;
   /** Turnover accrued since the anchor; belongs to the newest (in-progress) candle. */
   liveDelta: number;
+  /** Fetch time of the server candles this state started from. */
+  at?: number;
   /**
    * True while the baseline came from a fallback venue (MEXC REST blocked) and no MEXC WebSocket
    * tick has confirmed the symbol yet: amount24/volume24/anchors and the turnover in `a` are the
