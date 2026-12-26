@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { getTf, getTfError, loadTf, peekTf, subscribeTf, tfTtlMs, type TfSeries } from "@/lib/tfCandles";
-import { TF_MS, type BiasTimeframe } from "@/lib/timeframes";
+import { BIAS_TIMEFRAMES, TF_MS, type BiasTimeframe } from "@/lib/timeframes";
 import type { Candle } from "@/lib/types";
 
 /** The drawer's ContractFeed: applies every live price to an attached series in the same tick as its own buffers. */
@@ -79,4 +79,13 @@ export function useTfCandles(
     status: native ? "native" : series ? "ready" : error ? "error" : "loading",
     error,
   };
+}
+
+/** Whether candles are still on their way for the first time: the selected timeframe's, or with `all` every one's. */
+export function useTfPending(symbol: string, selected: string, all: boolean): boolean {
+  return useSyncExternalStore(
+    subscribeTf,
+    () => BIAS_TIMEFRAMES.some((tf) => tf !== "1m" && (all || tf === selected) && !getTf(symbol, tf) && !getTfError(symbol, tf)),
+    () => false,
+  );
 }

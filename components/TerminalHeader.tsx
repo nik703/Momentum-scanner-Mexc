@@ -1,6 +1,7 @@
 "use client";
 
 import { TIMEFRAMES, type Timeframe } from "@/lib/types";
+import { LoadingLine } from "./LoadingLine";
 import { ContractLookup } from "./ContractLookup";
 import { THEMES, type Theme } from "@/hooks/useAppSettings";
 import { DataSourcesSection, LeaderboardRowsControl, SettingsAction, SettingsDivider, SettingsPopover, SettingsRow, VolumeControl } from "./SettingsPopover";
@@ -28,6 +29,9 @@ interface Props {
   /** Show only contracts inside an unbroken chart formation on the active timeframe. */
   formationsOnly: boolean;
   onFormationsOnly: (v: boolean) => void;
+  /** Leaderboard data / the formation scan is on its way: a thin line under the bar. */
+  loading: boolean;
+  scanning: boolean;
   query: string;
   onQuery: (q: string) => void;
   theme: Theme;
@@ -151,6 +155,11 @@ export function TerminalHeader(p: Props) {
             <DataSourcesSection testIdPrefix="main-src" />
           </SettingsPopover>
         </div>
+        <LoadingLine
+          active={p.loading || p.scanning}
+          label={p.loading ? "Loading leaderboards" : "Scanning for formations"}
+          tone={p.scanning && !p.loading ? "gold" : "gain"}
+        />
       </header>
 
       {/* Below lg the volume filters move to a secondary toolbar so the top bar stays 44px tall.

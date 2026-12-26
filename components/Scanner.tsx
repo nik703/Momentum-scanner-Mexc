@@ -73,7 +73,7 @@ export function Scanner() {
     setInspect(symbol);
   }, []);
   // Single-Coin Focus Mode while the drawer is open: see useScanner.
-  const { snap, resyncing, formationsFailed } = useScanner(inspect, formOnly === "1");
+  const { snap, resyncing, formationsFailed, scanning } = useScanner(inspect, formOnly === "1");
 
   // Back on a discarded or reloaded tab: reopen the coin that was open in it.
   useEffect(() => {
@@ -254,6 +254,8 @@ export function Scanner() {
           onTestPing={onTestPing}
           onOpenContract={openContract}
           focused={inspect !== null}
+          loading={!snap.error && (loading || snap.staleSince !== null || resyncing)}
+          scanning={scanning}
         />
 
         {snap.error && (loading || board.stale) && (

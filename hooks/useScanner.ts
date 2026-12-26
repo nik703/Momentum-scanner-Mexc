@@ -65,6 +65,8 @@ export interface ScannerState {
   resyncing: boolean;
   /** The last formation scan request failed (it is retried). */
   formationsFailed: boolean;
+  /** The first formation scan since the filter became active is on its way (later refreshes are silent). */
+  scanning: boolean;
 }
 
 /**
@@ -227,6 +229,7 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean): S
   // ---- formation scan: only while its filter is on, and never while a coin is open ----
   const [formationsFailed, setFormationsFailed] = useState(false);
   const formationsActive = formationsOn && !focused;
+  const [scanned, setScanned] = useState(false);
   useEffect(() => {
     if (!formationsActive) return;
     let ctrl = new AbortController();
@@ -250,16 +253,18 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean): S
         if (stopped) return;
         setFormationsFailed(!ok);
       }
+      setScanned(true);
       timer = setTimeout(run, ok ? FORMATIONS_MS : FORMATIONS_RETRY_MS);
     };
     void run();
     return () => {
       stopped = true;
+      setScanned(false);
       clearTimeout(timer);
       ctrl.abort();
     };
   }, [formationsActive, store]);
 
   const snap = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  return { snap, resyncing, formationsFailed };
+  return { snap, resyncing, formationsFailed, scanning: formationsActive && !scanned };
 }

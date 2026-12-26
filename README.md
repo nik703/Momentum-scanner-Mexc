@@ -27,6 +27,8 @@ Top Gainers and Top Losers cover the 150 MEXC contracts with the highest 24h tur
 
 Tap a row or a search result to open the contract.
 
+A thin line under the top bar shows work in progress: green while data loads, gold while formations are scanned. It fills and fades when done, and appears on the contract page too. The routine once-a-minute refreshes don't show it.
+
 **Top 10 alerts.** A chime plays and a `NEW` badge shows for 15 seconds when a contract enters the top 10 of either board. See [alert rules](#top-10-alerts) for what counts as an entry.
 
 ### Contract page
@@ -284,6 +286,7 @@ The app identifies itself honestly and doesn't imitate a browser to get around a
 | `components/ContractDrawer.tsx` | Contract page |
 | `components/MicroChart.tsx` | Canvas chart |
 | `components/StartupOverlay.tsx` | First-load cover |
+| `components/LoadingLine.tsx` | Progress line under the top bars |
 | `components/SettingsPopover.tsx` | Both settings panels |
 | `hooks/useScanner.ts` | Leaderboard data, syncing and the hold while a coin is open |
 | `hooks/useAppSettings.ts` | Saved settings |

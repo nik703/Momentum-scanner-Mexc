@@ -16,7 +16,7 @@ import {
 import { useContractFeed } from "@/hooks/useContractFeed";
 import { useCrossExchangeLiquidations } from "@/hooks/useCrossExchangeLiquidations";
 import { useFormationHighlights } from "@/hooks/useFormationHighlights";
-import { useTfCandles } from "@/hooks/useTfCandles";
+import { useTfCandles, useTfPending } from "@/hooks/useTfCandles";
 import { playLongLiqPing, playShortLiqPing, unlockAudio } from "@/lib/audio";
 import { calculateBiasScore, type BiasDeal, type BiasLiq, type BiasResult } from "@/lib/biasScore";
 import { averageTrueRange, detectChartFormation, type Formation } from "@/lib/formations";
@@ -30,6 +30,7 @@ import { DirectionalBiasBar } from "./DirectionalBiasBar";
 import { ContractLookup } from "./ContractLookup";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { LiquidationsPanel } from "./LiquidationsPanel";
+import { LoadingLine } from "./LoadingLine";
 import { MicroChart } from "./MicroChart";
 import {
   DataSourcesSection,
@@ -344,6 +345,23 @@ function DrawerSettings() {
   );
 }
 
+/** Line under the drawer's top bar: green while the coin and its chart load, gold while the other timeframes are checked. */
+function DrawerLoadingLine({ symbol, status }: { symbol: string; status: ContractSnapshot["status"] }) {
+  const [tf] = useChartTimeframe();
+  const [highlightsOn] = useFormationHighlightsSetting();
+  const chart = useTfPending(symbol, tf, false);
+  const others = useTfPending(symbol, tf, true);
+  const loading = status === "loading" || (status === "ready" && chart);
+  const scanning = status === "ready" && highlightsOn && others;
+  return (
+    <LoadingLine
+      active={loading || scanning}
+      label={loading ? "Loading contract" : "Checking timeframes for formations"}
+      tone={scanning && !loading ? "gold" : "gain"}
+    />
+  );
+}
+
 export function ContractDrawer({
   symbol,
   seed = null,
@@ -431,6 +449,7 @@ export function ContractDrawer({
             <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
           </svg>
         </button>
+        <DrawerLoadingLine symbol={symbol} status={feed.status} />
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
