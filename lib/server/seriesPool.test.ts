@@ -24,12 +24,18 @@ test("the pacer never exceeds its window, serves priority first, and honours abo
   assert.deepEqual(order, [2, 2, 2, 2, 0, 1, 1, 2, 2]);
   for (let i = 4; i < at.length; i++) assert.ok(at[i] - at[i - 4] >= 99, `${at[i] - at[i - 4]}ms`);
 
+  const pass = async (ms: number) => {
+    for (let i = 0; i < ms; i++) {
+      t.mock.timers.tick(1);
+      await Promise.resolve();
+    }
+  };
   p.backOff(500);
   let sent = 0;
   void p.take(0).then(() => sent++);
-  for (let ms = 0; ms < 490; ms++) (t.mock.timers.tick(1), await Promise.resolve());
+  await pass(490);
   assert.equal(sent, 0, "waits out a back-off");
-  for (let ms = 0; ms < 20; ms++) (t.mock.timers.tick(1), await Promise.resolve());
+  await pass(20);
   assert.equal(sent, 1);
 });
 
