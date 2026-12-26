@@ -265,7 +265,7 @@ export function Scanner() {
           </div>
         )}
 
-        <main className={cx("grid flex-1 grid-cols-1 content-start gap-2 p-2 sm:p-3 lg:grid-cols-2", board.stale && "opacity-50")}>
+        <main className={cx("grid flex-1 grid-cols-1 content-start gap-2 p-2 sm:p-3 lg:grid-cols-2", board.stale && "opacity-75")}>
           <LeaderboardTable
             title="Top Gainers"
             side="gain"
