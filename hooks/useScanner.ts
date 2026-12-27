@@ -15,6 +15,10 @@ const FETCH_TIMEOUT_MS = 20_000;
 const FORMATIONS_MS = 60_000;
 const FORMATIONS_RETRY_MS = 10_000;
 const FORMATIONS_TIMEOUT_MS = 35_000;
+/** Without a refresh for this long (the device slept, the tab was in the background) a scan is thrown away. */
+const FORMATIONS_EXPIRE_MS = 3 * 60_000;
+/** A request older than this when the tab comes back probably died while it was away. */
+const FORMATIONS_HUNG_MS = 10_000;
 
 function isBootstrapPayload(v: unknown): v is BootstrapPayload {
   if (typeof v !== "object" || v === null) return false;
@@ -65,7 +69,7 @@ export interface ScannerState {
   resyncing: boolean;
   /** The last formation scan request failed (it is retried). */
   formationsFailed: boolean;
-  /** The first formation scan since the filter became active is on its way (later refreshes are silent). */
+  /** Waiting for a usable formation scan: the first since the filter became active, or after a long absence. Refreshes are silent. */
   scanning: boolean;
 }
 
@@ -230,38 +234,65 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean): S
   const [formationsFailed, setFormationsFailed] = useState(false);
   const formationsActive = formationsOn && !focused;
   const [scanned, setScanned] = useState(false);
+  const formationsOkAt = useRef(0);
   useEffect(() => {
     if (!formationsActive) return;
-    let ctrl = new AbortController();
-    let stopped = false;
+    let inflight: { ctrl: AbortController; at: number } | null = null;
+    let parked = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const run = async () => {
-      let ok = document.visibilityState === "hidden"; // nothing to update; look again later
-      if (!ok) {
-        ctrl = new AbortController();
-        const timeout = setTimeout(() => ctrl.abort(), FORMATIONS_TIMEOUT_MS);
-        try {
-          const res = await fetch("/api/formations", { signal: ctrl.signal });
-          const p = res.ok ? parseFormations(await res.json()) : null;
-          if (p) store.applyFormations(p);
-          ok = p !== null;
-        } catch {
-          /* retried below */
-        } finally {
-          clearTimeout(timeout);
-        }
-        if (stopped) return;
-        setFormationsFailed(!ok);
+      clearTimeout(timer);
+      parked = document.visibilityState === "hidden";
+      if (parked) return; // onVisible starts it again
+      if (formationsOkAt.current && Date.now() - formationsOkAt.current > FORMATIONS_EXPIRE_MS) {
+        // Patterns this old have mostly run out, which would look like "no coins" instead of "loading".
+        formationsOkAt.current = 0;
+        store.clearFormations();
+        setFormationsFailed(false);
+        setScanned(false);
       }
+      const ctrl = new AbortController();
+      inflight = { ctrl, at: Date.now() };
+      const timeout = setTimeout(() => ctrl.abort(), FORMATIONS_TIMEOUT_MS);
+      let ok = false;
+      try {
+        const res = await fetch("/api/formations", { signal: ctrl.signal });
+        const p = res.ok ? parseFormations(await res.json()) : null;
+        ok = p !== null;
+        if (p && inflight?.ctrl === ctrl) store.applyFormations(p);
+      } catch {
+        /* retried below */
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (inflight?.ctrl !== ctrl) return; // switched off, or replaced by a newer request
+      inflight = null;
+      if (ok) formationsOkAt.current = Date.now();
+      setFormationsFailed(!ok);
       setScanned(true);
       timer = setTimeout(run, ok ? FORMATIONS_MS : FORMATIONS_RETRY_MS);
     };
+    // Timers stop while a phone sleeps, and nothing is fetched while hidden: catch up at once.
+    const onVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (inflight ? now - inflight.at < FORMATIONS_HUNG_MS : !parked && now - formationsOkAt.current < FORMATIONS_MS) return;
+      inflight?.ctrl.abort();
+      void run();
+    };
     void run();
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("pageshow", onVisible);
+    window.addEventListener("online", onVisible);
     return () => {
-      stopped = true;
-      setScanned(false);
+      const last = inflight;
+      inflight = null;
+      last?.ctrl.abort();
       clearTimeout(timer);
-      ctrl.abort();
+      setScanned(false);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pageshow", onVisible);
+      window.removeEventListener("online", onVisible);
     };
   }, [formationsActive, store]);
 

@@ -228,7 +228,7 @@ Confidence is **high** when the pattern and the bias agree and the bias is at le
 
 **Breakouts.** A formation counts as broken out once a candle has closed outside its lines since the pattern formed, or while the live price is outside them. Wicks don't count, and there is a margin of 0.1 ATR. The chart then keeps the lines but drops the estimate.
 
-- **FORM** uses a scan of 15-minute candles, folded to the three windows. The server repeats it about every 2 minutes, so a new pattern can take around 5 minutes to appear. Live prices are checked continuously, so a breakout removes a coin at once.
+- **FORM** uses a scan of 15-minute candles, folded to the three windows. The server repeats it about every 2 minutes, so a new pattern can take around 5 minutes to appear. Live prices are checked continuously, so a breakout removes a coin at once. After more than 3 minutes away, the old scan is dropped and a new one starts as soon as you return.
 - **Gold buttons** are checked every second. The timeframes you aren't viewing load in the background after the page opens; turning the setting off stops that.
 
 ## Liquidation sources

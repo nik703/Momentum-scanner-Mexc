@@ -221,6 +221,14 @@ export class ScannerStore {
     this.dirty = true;
   }
 
+  /** Forgets a scan too old to filter by, so the boards say they are waiting for the next one. */
+  clearFormations() {
+    if (!this.formations) return;
+    this.formations = null;
+    this.left.clear();
+    this.dirty = true;
+  }
+
   private tfMetrics(st: SymbolState, tf: Timeframe, now: number): TfMetrics {
     const m = computeTf(st, tf);
     const f = this.formations?.symbols[st.symbol]?.[tf];
