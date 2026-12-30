@@ -40,12 +40,22 @@ A 520px side panel on desktop, full screen on phones.
 - **Timeframes:** `1W 1D 12H 4H 1H 30M 15M 5M 3M 1M 10S 1S`. One choice drives the chart, the flow bias and formation detection. A gold button marks a timeframe where price is inside a formation that hasn't broken out.
 - **Flow bias:** a score from −50 (bearish) to +50 (bullish) over the last 15 candles of the chosen timeframe.
 - **Formations:** detected wedges, triangles, channels and ranges, with an estimated breakout target, or `BROKE OUT ↑` / `↓` once price has left the pattern.
-- **Chart:** drag to pan; scroll, pinch or use `−` / `+` to zoom. `100%` resets to 36 candles and returns to live.
+- **Chart:** drag in any direction to move around, including past the newest candle. Scroll, pinch or use `−` / `+` to zoom, and drag the price axis to stretch it. `Live ⇥` or `Auto ↕` returns to the normal view; `100%` also resets the zoom to 36 candles.
+- **Crosshair:** dashed lines with the price and time. Move the mouse over the chart; on a phone, tap the chart, then drag to move it, and tap again to hide it.
+- **Price alerts:** press the `+` on the price axis to be alerted once at the crosshair's price. See [Price alerts](#price-alerts).
 - **Liquidations:** forced liquidations of the same coin on eight other exchanges. Longs are purple and shorts are yellow on the chart. The panel shows 15-minute totals (longs in red on the left, shorts in green on the right), a live list of events, and totals since you opened the coin.
 
 Search inside the page jumps to another coin. Closing always returns to the leaderboards.
 
 The flow bias and formations are rule-based estimates, not predictions.
+
+### Price alerts
+
+An alert goes off the first time the MEXC price reaches its level: a double ping three times, and a message that opens the coin when tapped. It is then deleted. Alerts show as dashed lines on the chart and in a list below it, where a tap deletes them.
+
+- They are saved in the browser (50 at most) and watched on every page of the app, whichever coin is open.
+- **They only work while the app is open.** Phones pause pages in the background. If price is past the level when you return, the alert goes off then; if it crossed and came back meanwhile, it was missed.
+- The sound uses the alert volume. When muted, or before your first tap on the page, only the message shows.
 
 ### Settings (⚙)
 
@@ -79,6 +89,7 @@ If you reload, or your phone drops the tab, the last leaderboards come back at o
 | `↑` `↓` `Enter` | Pick and open a search result |
 | `Esc` | Close whatever is on top: settings panel, search list, then the contract page. In a search box, a second press clears it |
 | `+` `−` `←` `→` `End` | With the chart focused: zoom, pan, return to live |
+| `↑` `↓` | With the chart focused: move up or down |
 
 ## Run it yourself
 
@@ -92,7 +103,7 @@ npm run dev         # http://localhost:3000
 | Command | What it does |
 | --- | --- |
 | `npm run build` / `npm start` | Production build and server |
-| `npm test` | Unit tests: window metrics, alerts, flow bias, liquidations, formations, reconnects, exchange fallback, request pacing, session resume |
+| `npm test` | Unit tests: window metrics, alerts, flow bias, liquidations, formations, price alerts, reconnects, exchange fallback, request pacing, session resume |
 | `npm run verify` | Checks of the bias engine, liquidation parsers and data handling |
 | `npm run typecheck` | TypeScript |
 | `npm run lint` | ESLint, no warnings allowed |
@@ -306,6 +317,7 @@ The live site counts page views with [Vercel Web Analytics](https://vercel.com/d
 | `hooks/useAppSettings.ts` | Saved settings |
 | `lib/mexcSocket.ts` | The single MEXC WebSocket |
 | `lib/store.ts`, `lib/calculator.ts` | Leaderboard state and window metrics |
+| `lib/priceAlerts.ts`, `hooks/usePriceAlerts.ts`, `components/PriceAlertBanner.tsx` | Price alerts: storage, watching, message |
 | `lib/alerts.ts`, `hooks/useLeaderboardAlerts.ts`, `lib/audio.ts` | Top 10 alert rules and sounds |
 | `lib/contractFeed.ts`, `lib/candles.ts` | Live data for the open contract and candle building |
 | `lib/timeframes.ts`, `lib/tfCandles.ts` | Timeframes, exchange intervals and the candle cache |

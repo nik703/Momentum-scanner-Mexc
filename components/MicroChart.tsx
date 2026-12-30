@@ -13,16 +13,23 @@ import {
 } from "react";
 import {
   DEFAULT_BARS,
+  LIVE_PAN,
   RIGHT_MARGIN_PX,
-  anchorFor,
   candleX,
   capacityFor,
   clampBars,
   computeViewport,
   fitWatermarkPx,
   indexAtX,
-  resolveOffset,
+  isLive,
+  offsetOf,
+  panRange,
+  panTo,
+  scaleRange,
+  slotAtX,
   zoomBars,
+  type PanState,
+  type PriceRange,
 } from "@/lib/chartViewport";
 import { buildDisplayCandles, gridPhase } from "@/lib/candles";
 import { bucketLiquidations, liqBarLayout, TF_BUCKET_MS, type LiqBucket } from "@/lib/liqBuckets";
@@ -31,6 +38,7 @@ import type { LiqEvent } from "@/lib/liquidations";
 import { fmtPrice, fmtUsd } from "@/lib/format";
 import { railAt, type Formation } from "@/lib/formations";
 import { BIAS_TIMEFRAMES, TF_MS, tfLabel } from "@/lib/timeframes";
+import type { PriceAlert } from "@/lib/priceAlerts";
 import type { Candle } from "@/lib/types";
 import { cx } from "./ui/primitives";
 
@@ -39,11 +47,6 @@ export type ChartTimeframe = "1M" | "10S" | "1S" | "TF";
 
 /** Empty future slots kept right of the newest candle while a breakout projection is drawn. */
 export const FORMATION_FUTURE_BARS = 8;
-
-/** Candle plot width once the projection's future slots are reserved (unchanged when not reserving). */
-export function candlePlotWidth(plotW: number, visibleBars: number, reserve: boolean): number {
-  return reserve ? (plotW * visibleBars) / (visibleBars + FORMATION_FUTURE_BARS) : plotW;
-}
 
 /** "4H" for a 4h "TF" series; the timeframe itself otherwise. */
 const chartTfLabel = (tf: ChartTimeframe, intervalMs: number): string => {
@@ -62,6 +65,7 @@ export interface LiveCandleSource {
 }
 
 const EMPTY: readonly Candle[] = [];
+const NO_ALERTS: readonly PriceAlert[] = [];
 
 const AXIS_MIN_W = 48; // right price axis: sized to its widest label, within these bounds
 const AXIS_MAX_W = 96;
@@ -71,6 +75,11 @@ const VOL_SHARE = 0.22; // share of plot height used by the volume histogram
 const GAP = 6; // gap between price and volume panes
 const ZOOM_STEP = 1.25; // per +/- click
 const DRAG_THRESHOLD_PX = 3;
+/** Vertical travel that takes over the price scale. More for a finger, so a sideways swipe keeps auto-scaling. */
+const FREE_Y_PX = { mouse: 4, touch: 10 } as const;
+/** Holding a finger still this long shows the crosshair. */
+const LONG_PRESS_MS = 350;
+const PLUS_PX = 32; // tap area of the "+" (the icon is 18px)
 /** Minimum rendered body height (CSS px): Smooth keeps single-trade buckets legible. */
 const MIN_BODY_RAW = 1;
 const MIN_BODY_SMOOTH = 3;
@@ -89,6 +98,7 @@ interface Palette {
   volFill: string;
   liqLong: string;
   liqShort: string;
+  alert: string;
 }
 
 /**
@@ -113,6 +123,7 @@ function readPalette(el: Element): Palette {
     volFill: v("--vol-fill", "rgba(148, 163, 184, 0.24)"),
     liqLong: v("--liq-long", "#a855f7"),
     liqShort: v("--liq-short", "#facc15"),
+    alert: v("--alert", "#f59e0b"),
   };
 }
 
@@ -122,6 +133,15 @@ function fmtTime(t: number, tf: ChartTimeframe, intervalMs = 60_000): string {
   if (tf === "TF" && intervalMs >= 86_400_000) return `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
   if (tf === "TF" && intervalMs >= 14_400_000) return `${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   return tf === "1M" || tf === "TF" ? `${p(d.getHours())}:${p(d.getMinutes())}` : `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+/** Crosshair time label: like the axis, plus the date. */
+function fmtCrossTime(t: number, tf: ChartTimeframe, intervalMs: number): string {
+  if (tf !== "TF") return fmtTime(t, tf);
+  const d = new Date(t);
+  const p = (n: number) => String(n).padStart(2, "0");
+  const day = `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return intervalMs >= 86_400_000 ? `${d.getFullYear()}-${day}` : `${day} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 /** Index of the candle opening at `t` (searched from the newest end), or -1. */
@@ -149,19 +169,39 @@ function niceTicks(lo: number, hi: number, count = 4): number[] {
 const compactFmt = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 const compactNum = (v: number) => compactFmt.format(v);
 
+/** Paint time for the canvas instrumentation. */
+const stamp = () => performance.now().toFixed(1);
+
 /** Snaps a coordinate to the device pixel grid so 1px lines stay crisp. */
 const crisp = (x: number, dpr: number) => (Math.round(x * dpr) + 0.5) / dpr;
 const snap = (x: number, dpr: number) => Math.round(x * dpr) / dpr;
 
-interface ViewState {
+interface ViewState extends PanState {
   bars: number;
-  /** null = follow the newest bar; otherwise the open time pinned at the right edge. */
-  anchorT: number | null;
+  /** Future slots that were reserved when the pan began, kept so candles don't change width. */
+  pad: number;
+  /** Price range set by hand; null = fit the visible candles. */
+  range: PriceRange | null;
 }
+/** Following live, auto-scaled. */
+const HOME = { ...LIVE_PAN, pad: 0, range: null } as const;
 
 type Gesture =
   | { kind: "none" }
-  | { kind: "pending" | "pan"; pointerId: number; startX: number; startOffset: number; slotW: number }
+  | {
+      kind: "pending" | "pan";
+      pointerId: number;
+      startX: number;
+      startY: number;
+      startOffset: number;
+      slotW: number;
+      pad: number;
+      /** Where the vertical move began and the range it moves; null until it takes over. */
+      free: { y: number; range: PriceRange } | null;
+    }
+  | { kind: "scale"; pointerId: number; startY: number; range: PriceRange; moved: boolean }
+  /** Touch: a drag moves the crosshair instead of the chart. */
+  | { kind: "cross"; pointerId: number; startX: number; startY: number; from: { x: number; y: number }; moved: boolean; opened: boolean }
   | { kind: "pinch"; startDist: number; startBars: number };
 
 function ToolButton({
@@ -208,6 +248,11 @@ interface PaintInput {
   emptyLabel: string;
   visibleBars: number;
   rightOffset: number;
+  /** Following live: room for a formation's projection may be reserved. Otherwise `pad` slots are. */
+  live: boolean;
+  pad: number;
+  range: PriceRange | null;
+  alerts: readonly PriceAlert[];
   watermarkText: string;
   formatPrice: (p: number) => string;
   axisW: number;
@@ -215,6 +260,15 @@ interface PaintInput {
   intervalMs: number;
   /** Formation overlay (null = none / disabled). */
   formation: Formation | null;
+}
+
+/** What a frame ended up showing: the pointer math and the "+" button follow it. */
+interface Painted {
+  range: PriceRange;
+  priceH: number;
+  axisX: number;
+  /** Price under the crosshair, while it is in the price pane. */
+  crossPrice: number | null;
 }
 
 /**
@@ -227,11 +281,11 @@ function paintChart(
   inp: PaintInput,
   hover: { x: number; y: number } | null,
   onAxis: (w: number) => void,
-): void {
+): Painted | null {
   const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+  if (!ctx) return null;
   const { w, h, dpr } = size;
-  if (w <= 0 || h <= 0) return;
+  if (w <= 0 || h <= 0) return null;
   const { candles, display, smoothActive, liqByBucket, timeframe, emptyLabel, visibleBars, rightOffset, watermarkText, formatPrice, axisW, intervalMs } =
     inp;
   const n = candles.length;
@@ -258,6 +312,7 @@ function paintChart(
         lo0 = Math.min(lo0, candles[i].l);
         hi0 = Math.max(hi0, candles[i].h);
       }
+      if (inp.range) ({ lo: lo0, hi: hi0 } = inp.range);
       const labels = [...niceTicks(lo0, hi0).map(formatPrice), formatPrice(candles[n0 - 1].c), "VOL", "$999.9M"];
       for (const l of labels) measuredAxis = Math.max(measuredAxis, ctx.measureText(l).width + AXIS_PAD);
     }
@@ -286,9 +341,9 @@ function paintChart(
     const fBase = formation && n > 0 ? indexOfTime(candles, formation.times[0]) : -1;
     const fOn = !!formation && fBase >= 0;
     // While following live, keep empty future slots so the breakout projection has room.
-    const reserve = fOn && rightOffset === 0;
-    const vp = computeViewport(n, visibleBars, rightOffset, candlePlotWidth(plotW, visibleBars, reserve));
-    canvas.dataset.formationReserve = reserve ? String(FORMATION_FUTURE_BARS) : "0";
+    const pad = inp.live ? (fOn ? FORMATION_FUTURE_BARS : 0) : inp.pad;
+    const vp = computeViewport(n, visibleBars + pad, rightOffset - pad, plotW);
+    canvas.dataset.formationReserve = String(pad);
     canvas.dataset.plotRight = String(vp.plotRight);
     canvas.dataset.priceH = priceH.toFixed(2);
     canvas.dataset.slotWidth = vp.slotW.toFixed(3);
@@ -301,7 +356,7 @@ function paintChart(
       ctx.fillStyle = pal.fg3;
       ctx.textAlign = "center";
       ctx.fillText(emptyLabel, plotW / 2, priceH / 2);
-      return;
+      return null;
     }
 
     // Y range and max volume come strictly from the visible slice.
@@ -319,7 +374,7 @@ function paintChart(
       if (vv > vmax) vmax = vv;
     }
     // The rails' breakout points and the projected target stay on screen.
-    if (fOn && formation && !formation.brokeOut && fBase + formation.lastIndex >= vp.start) {
+    if (inp.live && fOn && formation && !formation.brokeOut && fBase + formation.lastIndex >= vp.start) {
       for (const p of [
         formation.trigger,
         formation.target,
@@ -340,15 +395,18 @@ function paintChart(
     const padY = (hi - lo) * 0.08;
     hi += padY;
     lo -= padY;
+    if (inp.range) ({ lo, hi } = inp.range);
+    canvas.dataset.priceLo = String(lo);
+    canvas.dataset.priceHi = String(hi);
     const y = (p: number) => ((hi - p) / (hi - lo)) * priceH;
 
-    // 2) Price gridlines + axis labels (labels that would collide with the live price tag are skipped)
+    // 2) Price gridlines + axis labels (labels under another tag are skipped)
     ctx.textAlign = "left";
-    const tagY = y(candles[n - 1].c);
+    const tags = [y(candles[n - 1].c), ...inp.alerts.map((a) => y(a.price)), ...(hover && hover.y <= priceH ? [hover.y] : [])];
     for (const t of niceTicks(lo, hi)) {
       const yy = crisp(y(t), dpr);
-      if (yy < 6 || yy > priceH - 4) continue;
-      const collides = Math.abs(yy - tagY) < 14;
+      if (t <= 0 || yy < 6 || yy > priceH - 4) continue;
+      const collides = tags.some((ty) => Math.abs(yy - ty) < 14);
       ctx.strokeStyle = pal.line;
       ctx.setLineDash([2, 3]);
       ctx.beginPath();
@@ -386,6 +444,14 @@ function paintChart(
     // max(4, floor(slot × 0.74)), but never wider than the slot itself, so bars never merge when zoomed out
     const volW = Math.min(Math.max(4, Math.floor(vp.slotW * 0.74)), Math.max(1, Math.floor(vp.slotW)));
     const zoneH = volH - 2;
+    // Dragged candles are cut off at the axis, and at the volume pane.
+    const clip = (height: number) => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, axisX, height);
+      ctx.clip();
+    };
+    clip(plotH);
     ctx.fillStyle = pal.volFill;
     for (let i = vp.start; i < vp.end; i++) {
       const c = candles[i];
@@ -423,6 +489,8 @@ function paintChart(
     canvas.dataset.volWidth = String(volW);
     canvas.dataset.liqBars = String(liqBars);
     canvas.dataset.liqDual = String(liqDual);
+    ctx.restore();
+    clip(priceH);
     for (let i = vp.start; i < vp.end; i++) {
       const raw = candles[i];
       const d = display[i];
@@ -453,7 +521,8 @@ function paintChart(
       ctx.fillRect(snap(cx0 - bodyW / 2, dpr), snap(top, dpr), bodyW, Math.max(1 / dpr, snap(hgt, dpr)));
       ctx.globalAlpha = 1;
     }
-    canvas.dataset.lastBarX = rightOffset === 0 ? candleX(vp, n - 1).toFixed(2) : "-1";
+    ctx.restore();
+    canvas.dataset.lastBarX = rightOffset <= 0 ? candleX(vp, n - 1).toFixed(2) : "-1";
     // The live candle's tip (display close) and the price line share one y: buildDisplayCandles
     // closes the rightmost candle at the raw close in both Smooth modes.
     canvas.dataset.tipY = y(display[n - 1].c).toFixed(2);
@@ -461,6 +530,30 @@ function paintChart(
     // 5b) Formation overlay, right after the candles: tinted channel, rails, pivot anchors and the
     //     dashed breakout projection with its estimate label. Clipped to the price pane.
     paintFormation(ctx, inp, { fOn, fBase, vp, y, plotW, priceH, dpr, pal, font });
+
+    // 5c) Price alerts: a dashed line and an outlined tag, under the live price tag.
+    let alertLines = 0;
+    for (const a of inp.alerts) {
+      const raw = y(a.price);
+      if (raw < 0 || raw > priceH) continue;
+      const ay = crisp(raw, dpr);
+      ctx.strokeStyle = pal.alert;
+      ctx.lineWidth = 1 / dpr;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(0, ay);
+      ctx.lineTo(axisX, ay);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = pal.panel;
+      ctx.fillRect(axisX + 1, ay - 7, AXIS_W - 1, 14);
+      ctx.strokeRect(axisX + 1, ay - 7, AXIS_W - 2, 14);
+      ctx.fillStyle = pal.alert;
+      ctx.textAlign = "left";
+      ctx.fillText(a.text, axisX + 5, ay);
+      alertLines++;
+    }
+    canvas.dataset.alertLines = String(alertLines);
 
     // 6) Last price line + tag (always the live price, even when panned), colored like the live candle
     const last = candles[n - 1];
@@ -489,7 +582,8 @@ function paintChart(
     ctx.textAlign = "center";
     const labelPx = timeframe === "1M" || (timeframe === "TF" && intervalMs < 14_400_000) ? 56 : 74;
     const every = Math.max(1, Math.ceil(labelPx / vp.slotW));
-    for (let i = vp.end - 1; i >= vp.start; i -= every) {
+    for (let i = vp.start; i < vp.end; i++) {
+      if (Math.floor(candles[i].t / intervalMs) % every !== 0) continue; // tied to the time, so labels move with the candles
       const xx = candleX(vp, i);
       if (xx < 22 || xx > plotW - 22) continue;
       ctx.fillText(fmtTime(candles[i].t, timeframe, intervalMs), xx, plotH + TIME_H / 2 + 1);
@@ -500,33 +594,50 @@ function paintChart(
     ctx.fillText("VOL", axisX + 5, priceH + GAP + 8);
     ctx.fillText(vmax > 0 ? (useTurnover ? fmtUsd(vmax) : `${compactNum(vmax)} ct`) : "—", axisX + 5, priceH + GAP + 20);
 
-    // 7) Crosshair (topmost)
-    const hv = hover;
-    if (hv && hv.y >= 0 && hv.y <= plotH) {
-      const idx = indexAtX(vp, hv.x);
-      if (idx >= 0) {
-        const hx = crisp(candleX(vp, idx), dpr);
-        const hy = crisp(hv.y, dpr);
-        ctx.strokeStyle = pal.fg3;
-        ctx.lineWidth = 1 / dpr;
-        ctx.setLineDash([2, 2]);
-        ctx.beginPath();
+    // 7) Crosshair (topmost): faded dashed lines on both axes, each with a tag. The vertical one snaps to a bar.
+    let crossPrice: number | null = null;
+    if (hover && hover.y >= 0 && hover.y <= plotH) {
+      const slot = slotAtX(vp, Math.min(hover.x, plotW));
+      const onPlot = hover.x >= 0 && hover.x <= axisX;
+      const inPrice = hover.y <= priceH;
+      const hx = crisp(candleX(vp, slot), dpr);
+      const hy = crisp(hover.y, dpr);
+      ctx.strokeStyle = pal.fg2;
+      ctx.lineWidth = 1 / dpr;
+      ctx.globalAlpha = 0.6;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      if (onPlot) {
         ctx.moveTo(hx, 0);
         ctx.lineTo(hx, plotH);
-        if (hv.y <= priceH) {
-          ctx.moveTo(0, hy);
-          ctx.lineTo(axisX, hy);
-        }
-        ctx.stroke();
-        ctx.setLineDash([]);
-        if (hv.y <= priceH) {
-          ctx.fillStyle = pal.fg2;
-          ctx.fillRect(axisX + 1, hy - 7, AXIS_W - 1, 14);
-          ctx.fillStyle = pal.panel;
-          ctx.fillText(formatPrice(hi - (hv.y / priceH) * (hi - lo)), axisX + 5, hy);
-        }
+      }
+      ctx.moveTo(0, hy);
+      ctx.lineTo(axisX, hy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+      if (inPrice) {
+        crossPrice = hi - (hover.y / priceH) * (hi - lo);
+        ctx.fillStyle = pal.fg2;
+        ctx.fillRect(axisX + 1, hy - 7, AXIS_W - 1, 14);
+        ctx.fillStyle = pal.panel;
+        ctx.textAlign = "left";
+        ctx.fillText(formatPrice(crossPrice), axisX + 5, hy);
+      }
+      if (onPlot) {
+        const t = slot >= 0 && slot < n ? candles[slot].t : slot < 0 ? candles[0].t + slot * intervalMs : candles[n - 1].t + (slot - n + 1) * intervalMs;
+        const text = fmtCrossTime(t, timeframe, intervalMs);
+        const tw = ctx.measureText(text).width + 8;
+        const tx = Math.max(0, Math.min(axisX - tw, hx - tw / 2));
+        ctx.fillStyle = pal.fg2;
+        ctx.fillRect(tx, plotH + 1, tw, TIME_H - 1);
+        ctx.fillStyle = pal.panel;
+        ctx.textAlign = "center";
+        ctx.fillText(text, tx + tw / 2, plotH + TIME_H / 2 + 1);
       }
     }
+    canvas.dataset.crossPrice = crossPrice === null ? "" : String(crossPrice);
+    return { range: { lo, hi }, priceH, axisX, crossPrice };
 }
 
 const FORMATION_TINT = { BULLISH: "rgba(16, 185, 129, 0.05)", BEARISH: "rgba(239, 68, 68, 0.05)" } as const;
@@ -680,6 +791,8 @@ export function MicroChart({
   live,
   tfIntervalMs = 60_000,
   formation = null,
+  alerts = NO_ALERTS,
+  onAddAlert,
 }: {
   candles: readonly Candle[];
   timeframe: ChartTimeframe;
@@ -687,6 +800,10 @@ export function MicroChart({
   tfIntervalMs?: number;
   /** Detected formation on the displayed series (drawn when non-null). */
   formation?: Formation | null;
+  /** Price alerts of this coin, drawn as lines. */
+  alerts?: readonly PriceAlert[];
+  /** Set an alert at the crosshair's price (the "+" on the price axis). `text` is the price as shown. */
+  onAddAlert?: (price: number, text: string) => void;
   height?: number;
   emptyLabel: string;
   /** The timeframe buttons, rendered in the toolbar after the zoom controls. */
@@ -720,11 +837,21 @@ export function MicroChart({
   // the pointer math line up with the drawn plot. Only updated when it actually changes.
   const [axisW, setAxisW] = useState(58);
   const [views, setViews] = useState<Record<ChartTimeframe, ViewState>>({
-    "1M": { bars: DEFAULT_BARS, anchorT: null },
-    "10S": { bars: DEFAULT_BARS, anchorT: null },
-    "1S": { bars: DEFAULT_BARS, anchorT: null },
-    TF: { bars: DEFAULT_BARS, anchorT: null },
+    "1M": { bars: DEFAULT_BARS, ...HOME },
+    "10S": { bars: DEFAULT_BARS, ...HOME },
+    "1S": { bars: DEFAULT_BARS, ...HOME },
+    TF: { bars: DEFAULT_BARS, ...HOME },
   });
+  // Another timeframe starts live and auto-scaled; its zoom is kept.
+  const viewKey = `${timeframe}:${tfIntervalMs}`;
+  const [shownKey, setShownKey] = useState(viewKey);
+  if (shownKey !== viewKey) {
+    setShownKey(viewKey);
+    setViews((all) => ({ ...all, [timeframe]: { ...all[timeframe], ...HOME } }));
+  }
+  const plusRef = useRef<HTMLButtonElement>(null);
+  const paintedRef = useRef<Painted | null>(null);
+  const pressTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // Smoothing targets the fast trade-built charts. 1M and bias-timeframe candles are exchange OHLC and stay raw.
   const smoothActive = smooth && (timeframe === "10S" || timeframe === "1S");
   // Liquidations summed per candle bucket, on the candles' own grid (weekly ones open on Monday).
@@ -740,7 +867,8 @@ export function MicroChart({
   const view = views[timeframe];
   const visibleBars = clampBars(view.bars, capacity);
   const times = candles.map((c) => c.t);
-  const rightOffset = resolveOffset(times, view.anchorT, visibleBars);
+  const rightOffset = offsetOf(times, view, visibleBars);
+  const following = isLive(view);
   const n = candles.length;
   const zoomPct = Math.round((DEFAULT_BARS / visibleBars) * 100);
 
@@ -761,6 +889,7 @@ export function MicroChart({
   const formationRef = useRef<Formation | null>(formation);
   const livePriceRef = useRef<number | null>(livePrice ?? null);
   const liqBucketsRef = useRef<ReadonlyMap<number, LiqBucket> | null>(liqByBucket);
+  const alertsRef = useRef(alerts);
   const liveRef = useRef<LiveCandleSource | null>(live ?? null);
   const rafIdRef = useRef<number | null>(null);
   const frameSeqRef = useRef(0);
@@ -768,7 +897,7 @@ export function MicroChart({
   const paramsRef = useRef({
     timeframe,
     visibleBars,
-    anchorT: view.anchorT,
+    view,
     smoothActive,
     emptyLabel,
     formatPrice,
@@ -799,14 +928,15 @@ export function MicroChart({
             ? candlesTfRef.current
             : candles1sRef.current;
     const n = candles.length;
-    const rightOffset = resolveOffset(
+    const rightOffset = offsetOf(
       candles.map((c) => c.t),
-      P.anchorT,
+      P.view,
       P.visibleBars,
     );
     const wp = livePriceRef.current ?? candles[n - 1]?.c ?? null;
+    let painted: Painted | null = null;
     try {
-      paintChart(
+      painted = paintChart(
         canvas,
         sizeRef.current,
         {
@@ -818,6 +948,10 @@ export function MicroChart({
           emptyLabel: P.emptyLabel,
           visibleBars: P.visibleBars,
           rightOffset,
+          live: isLive(P.view),
+          pad: P.view.pad,
+          range: P.view.range,
+          alerts: alertsRef.current,
           watermarkText: P.bgPrice && wp !== null && wp > 0 ? P.formatPrice(wp) : "",
           formatPrice: P.formatPrice,
           axisW: axisWRef.current,
@@ -835,6 +969,14 @@ export function MicroChart({
       // A bad frame must not kill the render loop; the next tick redraws from scratch.
       if (process.env.NODE_ENV !== "production") console.warn("[MicroChart] draw failed", e);
     }
+    if (painted) paintedRef.current = painted;
+    // The "+" sits on the crosshair, against the price axis. Moved directly: no render per pointer move.
+    const plus = plusRef.current;
+    if (plus) {
+      const at = painted?.crossPrice && painted.crossPrice > 0 ? hoverRef.current : null;
+      plus.style.visibility = at ? "visible" : "hidden";
+      if (at && painted) plus.style.transform = `translate(${painted.axisX - PLUS_PX / 2 - 11}px, ${at.y - PLUS_PX / 2}px)`;
+    }
     // Instrumentation for latency / live-candle checks: which frame, the live candle, when.
     canvas.dataset.frame = String(++frameSeqRef.current);
     canvas.dataset.lastClose = n ? String(candles[n - 1].c) : "";
@@ -843,7 +985,7 @@ export function MicroChart({
     canvas.dataset.lastLow = n ? String(candles[n - 1].l) : "";
     canvas.dataset.lastT = n ? String(candles[n - 1].t) : "";
     canvas.dataset.prevClose = n > 1 ? String(candles[n - 2].c) : "";
-    canvas.dataset.drawnAt = performance.now().toFixed(1);
+    canvas.dataset.drawnAt = stamp();
   }, []);
 
   /** Coalesces any number of ticks into one paint on the next animation frame. */
@@ -854,7 +996,8 @@ export function MicroChart({
 
   // Every React render refreshes the frame inputs (before paint) and queues a frame.
   useLayoutEffect(() => {
-    paramsRef.current = { timeframe, visibleBars, anchorT: view.anchorT, smoothActive, emptyLabel, formatPrice, bgPrice, tfIntervalMs };
+    alertsRef.current = alerts;
+    paramsRef.current = { timeframe, visibleBars, view, smoothActive, emptyLabel, formatPrice, bgPrice, tfIntervalMs };
     formationRef.current = formation;
     if (timeframe === "TF") candlesTfRef.current = candles;
     liqBucketsRef.current = liqByBucket;
@@ -907,6 +1050,7 @@ export function MicroChart({
 
   useEffect(
     () => () => {
+      clearTimeout(pressTimer.current);
       if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
     },
@@ -915,21 +1059,23 @@ export function MicroChart({
 
   // ---- interactions ----
   // Same geometry as the frame: future slots are reserved while a formation projection follows live.
-  const reserving = !!formation && rightOffset === 0 && n > 0 && candles.some((c) => c.t === formation.times[0]);
-  const plotWidth = () =>
-    candlePlotWidth(Math.max(10, Math.max(10, sizeRef.current.w - axisW) - RIGHT_MARGIN_PX), visibleBars, reserving);
+  const reserving = !!formation && candles.some((c) => c.t === formation.times[0]);
+  const pad = following ? (reserving ? FORMATION_FUTURE_BARS : 0) : view.pad;
+  const slotWidth = () => Math.max(10, Math.max(10, sizeRef.current.w - axisW) - RIGHT_MARGIN_PX) / (visibleBars + pad);
 
-  const zoomBy = useCallback(
-    (factor: number) => setView((v) => ({ ...v, bars: zoomBars(clampBars(v.bars, capacity), factor, capacity) })),
-    [setView, capacity],
-  );
-  const zoomTo = useCallback(
-    (bars: number) => setView((v) => ({ ...v, bars: clampBars(bars, capacity) })),
-    [setView, capacity],
-  );
-  const panToOffset = (offset: number) => setView((v) => ({ ...v, anchorT: anchorFor(times, offset, visibleBars) }));
-  const goLive = () => setView((v) => ({ ...v, anchorT: null }));
-  const resetZoom = () => setView(() => ({ bars: DEFAULT_BARS, anchorT: null }));
+  const zoomBy = (factor: number) => setView((v) => ({ ...v, bars: zoomBars(clampBars(v.bars, capacity), factor, capacity) }));
+  const zoomTo = (bars: number) => setView((v) => ({ ...v, bars: clampBars(bars, capacity) }));
+  const panBy = (bars: number) =>
+    setView((v) => {
+      const from = offsetOf(times, v, visibleBars);
+      const to = panTo(times, from + bars, visibleBars);
+      // Small steps away from live add up instead of snapping back to it.
+      const next = isLive(to) && Math.abs(from + bars) > Math.abs(from) ? { anchorT: null, shift: from + bars } : to;
+      return { ...v, ...next, pad };
+    });
+  const setRange = (range: PriceRange | null) => setView((v) => ({ ...v, range }));
+  const goLive = () => setView((v) => ({ ...v, ...HOME }));
+  const resetZoom = () => setView(() => ({ bars: DEFAULT_BARS, ...HOME }));
 
   // Wheel / trackpad: vertical = zoom (follow mode keeps the newest bar anchored right),
   // horizontal = pan. A native non-passive listener, so the page doesn't scroll.
@@ -939,8 +1085,7 @@ export function MicroChart({
       if (n === 0) return;
       e.preventDefault();
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-        const slotW = plotWidth() / visibleBars;
-        panToOffset(rightOffset - e.deltaX / slotW);
+        panBy(-e.deltaX / slotWidth());
         return;
       }
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1; // lines / pages -> px
@@ -956,18 +1101,18 @@ export function MicroChart({
     return () => canvas.removeEventListener("wheel", onWheel);
   }, []);
 
-  const localPoint = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
+  const localPoint = (e: { clientX: number; clientY: number }) => {
+    const r = canvasRef.current!.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   };
+  const onAxis = (x: number) => x > sizeRef.current.w - axisW;
 
   const updateHover = (pt: { x: number; y: number } | null) => {
     hoverRef.current = pt;
     if (!pt) {
       setHoverIdx(null);
     } else {
-      const vp = computeViewport(n, visibleBars, rightOffset, plotWidth());
-      const idx = indexAtX(vp, pt.x);
+      const idx = indexAtX(computeViewport(n, visibleBars + pad, rightOffset - pad, slotWidth() * (visibleBars + pad)), pt.x);
       setHoverIdx(idx >= 0 ? idx : null);
     }
     schedule();
@@ -982,18 +1127,30 @@ export function MicroChart({
     } catch {
       /* NotFoundError for pointers that are no longer active (e.g. synthetic or interrupted touches) */
     }
+    clearTimeout(pressTimer.current);
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
       gesture.current = { kind: "pinch", startDist: Math.hypot(a.x - b.x, a.y - b.y) || 1, startBars: visibleBars };
       updateHover(null);
-    } else if (pointers.current.size === 1) {
-      gesture.current = {
-        kind: "pending",
-        pointerId: e.pointerId,
-        startX: pt.x,
-        startOffset: rightOffset,
-        slotW: plotWidth() / visibleBars,
-      };
+      return;
+    }
+    if (pointers.current.size !== 1 || n === 0) return;
+    const pointerId = e.pointerId;
+    const at = { pointerId, startX: pt.x, startY: pt.y };
+    const touch = e.pointerType !== "mouse";
+    if (onAxis(pt.x) && paintedRef.current) {
+      gesture.current = { kind: "scale", pointerId, startY: pt.y, range: paintedRef.current.range, moved: false };
+    } else if (touch && hoverRef.current) {
+      gesture.current = { kind: "cross", ...at, from: hoverRef.current, moved: false, opened: false };
+    } else {
+      gesture.current = { kind: "pending", ...at, startOffset: rightOffset, slotW: slotWidth(), pad, free: null };
+      if (touch) {
+        pressTimer.current = setTimeout(() => {
+          if (gesture.current.kind !== "pending") return;
+          gesture.current = { kind: "cross", ...at, from: pt, moved: false, opened: true };
+          updateHover(pt);
+        }, LONG_PRESS_MS);
+      }
     }
   };
 
@@ -1001,46 +1158,95 @@ export function MicroChart({
     const pt = localPoint(e);
     if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, pt);
     const g = gesture.current;
+    const painted = paintedRef.current;
     if (g.kind === "pinch" && pointers.current.size >= 2) {
       const [a, b] = [...pointers.current.values()];
       const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
       zoomTo(g.startBars * (g.startDist / dist)); // fingers apart -> fewer bars (zoom in)
       return;
     }
-    if ((g.kind === "pending" || g.kind === "pan") && g.pointerId === e.pointerId) {
+    if (g.kind !== "none" && g.kind !== "pinch" && g.pointerId === e.pointerId && painted) {
+      if (g.kind === "scale") {
+        const dy = pt.y - g.startY;
+        if (!g.moved && Math.abs(dy) < DRAG_THRESHOLD_PX) return;
+        g.moved = true;
+        updateHover(null);
+        setRange(scaleRange(g.range, dy, painted.priceH));
+        return;
+      }
       const dx = pt.x - g.startX;
-      if (g.kind === "pending" && Math.abs(dx) < DRAG_THRESHOLD_PX) return;
+      const dy = pt.y - g.startY;
+      if (g.kind === "cross") {
+        if (!g.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+        g.moved = true;
+        const { w, h } = sizeRef.current;
+        updateHover({ x: Math.min(w - axisW - 1, Math.max(0, g.from.x + dx)), y: Math.min(h - TIME_H, Math.max(0, g.from.y + dy)) });
+        return;
+      }
       if (g.kind === "pending") {
-        gesture.current = { ...g, kind: "pan" };
+        if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+        clearTimeout(pressTimer.current);
+        g.kind = "pan";
         updateHover(null);
       }
-      // Drag right = pull older bars into view (offset grows). Drag left = toward live.
-      panToOffset(g.startOffset + dx / g.slotW);
+      // Up and down: from auto-scale only after a clear vertical move, then freely.
+      if (!g.free) {
+        const slack = view.range ? 0 : FREE_Y_PX[e.pointerType === "mouse" ? "mouse" : "touch"];
+        if (view.range || Math.abs(dy) >= slack) g.free = { y: g.startY + Math.sign(dy) * slack, range: painted.range };
+      }
+      const range = g.free ? panRange(g.free.range, pt.y - g.free.y, painted.priceH) : null;
+      // Drag right = pull older bars into view (offset grows). Drag left = toward live, and past it.
+      setView((v) => ({ ...v, ...panTo(times, g.startOffset + dx / g.slotW, visibleBars), pad: g.pad, range: range ?? v.range }));
       return;
     }
-    if (e.pointerType === "mouse") updateHover(pt);
+    if (e.pointerType === "mouse") {
+      e.currentTarget.style.cursor = onAxis(pt.x) ? "ns-resize" : "";
+      updateHover(pt);
+    }
   };
 
   const endPointer = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    clearTimeout(pressTimer.current);
+    const g = gesture.current;
+    const up = e.type === "pointerup";
     pointers.current.delete(e.pointerId);
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
       /* already released */
     }
-    if (pointers.current.size === 0) gesture.current = { kind: "none" };
-    else if (gesture.current.kind === "pinch") gesture.current = { kind: "none" }; // lifting one finger ends the pinch
+    if (pointers.current.size === 0 || g.kind === "pinch") gesture.current = { kind: "none" }; // lifting one finger ends the pinch
+    if (!up) return;
+    if (e.pointerType === "mouse") updateHover(localPoint(e));
+    // Touch: a tap shows the crosshair, the next one hides it.
+    else if (g.kind === "pending") updateHover(localPoint(e));
+    else if (g.kind === "cross" && !g.moved && !g.opened) updateHover(null);
   };
 
-  const onPointerLeave = () => {
-    if (gesture.current.kind === "none") updateHover(null);
+  /** Moving between the canvas and the "+" on it isn't leaving the chart. */
+  const onPointerLeave = (e: ReactPointerEvent<HTMLElement>) => {
+    if (e.pointerType !== "mouse" || gesture.current.kind !== "none") return;
+    if (e.relatedTarget !== null && (e.relatedTarget === plusRef.current || e.relatedTarget === canvasRef.current)) return;
+    updateHover(null);
+  };
+
+  const addAlertHere = () => {
+    const p = paintedRef.current?.crossPrice;
+    if (!p) return;
+    const text = formatPrice(p);
+    const price = Number(text.replace(/,/g, "")); // exactly what the label says
+    if (price > 0) onAddAlert?.(price, text);
   };
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLCanvasElement>) => {
     if (e.key === "+" || e.key === "=") zoomBy(1 / ZOOM_STEP);
     else if (e.key === "-" || e.key === "_") zoomBy(ZOOM_STEP);
-    else if (e.key === "ArrowLeft") panToOffset(rightOffset + Math.max(1, Math.round(visibleBars / 6)));
-    else if (e.key === "ArrowRight") panToOffset(rightOffset - Math.max(1, Math.round(visibleBars / 6)));
+    else if (e.key === "ArrowLeft") panBy(Math.max(1, Math.round(visibleBars / 6)));
+    else if (e.key === "ArrowRight") panBy(-Math.max(1, Math.round(visibleBars / 6)));
+    else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && paintedRef.current) {
+      const { range, priceH } = paintedRef.current;
+      setRange(panRange(range, (e.key === "ArrowUp" ? 1 : -1) * priceH * 0.1, priceH));
+    }
     else if (e.key === "End") goLive();
     else return;
     e.preventDefault();
@@ -1107,7 +1313,7 @@ export function MicroChart({
                 Smooth
               </span>
             )}
-            {hoverIdx === null && <span className="hidden text-fg-3 sm:inline">{rightOffset === 0 ? "live" : "history"}</span>}
+            {hoverIdx === null && <span className="hidden text-fg-3 sm:inline">{rightOffset <= 0 ? "live" : "history"}</span>}
           </>
         ) : (
           <span>—</span>
@@ -1120,17 +1326,20 @@ export function MicroChart({
           data-chart-timeframe={timeframe}
           data-visible-bars={visibleBars}
           data-right-offset={rightOffset}
+          data-scale={view.range ? "manual" : "auto"}
           data-bg-price={bgPrice ? "on" : "off"}
           data-liq-overlay={liqOverlay ? "on" : "off"}
           data-smooth={smoothActive ? "on" : "off"}
           data-tf-interval={bucketMs}
           role="img"
-          aria-label={`${chartTfLabel(timeframe, tfIntervalMs)} candlestick chart, ${n} candles, ${visibleBars} visible${rightOffset ? `, ${rightOffset} bars back` : ", following live"}`}
+          aria-label={`${chartTfLabel(timeframe, tfIntervalMs)} candlestick chart, ${n} candles, ${visibleBars} visible${rightOffset > 0 ? `, ${Math.round(rightOffset)} bars back` : ", following live"}`}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={endPointer}
           onPointerCancel={endPointer}
           onPointerLeave={onPointerLeave}
+          onDoubleClick={(e) => onAxis(localPoint(e).x) && setRange(null)}
+          onContextMenu={(e) => hoverRef.current && pointers.current.size > 0 && e.preventDefault()}
           onKeyDown={onKeyDown}
           className={cx(
             "block touch-none select-none focus-visible:outline-1 focus-visible:outline-offset-[-1px]",
@@ -1153,16 +1362,34 @@ export function MicroChart({
             </span>
           </div>
         )}
-        {rightOffset > 0 && (
+        {onAddAlert && (
+          <button
+            ref={plusRef}
+            type="button"
+            onClick={addAlertHere}
+            onPointerMove={(e) => e.pointerType === "mouse" && updateHover(localPoint(e))}
+            onPointerLeave={onPointerLeave}
+            aria-label="Set a price alert at the crosshair"
+            title="Alert me once at this price"
+            data-testid="chart-add-alert"
+            className="group absolute left-0 top-0 z-10 flex touch-none select-none items-center justify-center"
+            style={{ width: PLUS_PX, height: PLUS_PX, visibility: "hidden" }}
+          >
+            <span className="num flex h-[18px] w-[18px] items-center justify-center rounded-[2px] border border-alert bg-panel text-[13px] leading-none text-alert group-hover:bg-alert group-hover:text-panel">
+              +
+            </span>
+          </button>
+        )}
+        {(!following || view.range) && (
           <button
             type="button"
             onClick={goLive}
             data-testid="chart-live"
-            title="Jump back to the live bar (End)"
+            title={following ? "Fit the price scale to the candles again" : "Jump back to the live bar (End)"}
             className="num absolute z-10 inline-flex h-5 items-center gap-1 rounded-[2px] border border-line-strong bg-panel px-1.5 text-[10px] font-medium uppercase tracking-wider text-fg hover:bg-row-hover"
             style={{ right: axisW + RIGHT_MARGIN_PX + 4, bottom: TIME_H + 4 }}
           >
-            Live <span aria-hidden>⇥</span>
+            {following ? "Auto" : "Live"} <span aria-hidden>{following ? "↕" : "⇥"}</span>
           </button>
         )}
       </div>

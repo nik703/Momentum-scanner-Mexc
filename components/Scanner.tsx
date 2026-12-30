@@ -6,12 +6,14 @@ import { migrateLegacyAudio, migrateLegacyLeaderboardLimit, useAudioVolume, useL
 import { prefetchUniverse, universeItem } from "@/hooks/useContractUniverse";
 import type { ContractSeed } from "@/lib/contractFeed";
 import { useLeaderboardAlerts } from "@/hooks/useLeaderboardAlerts";
+import { usePriceAlertWatch } from "@/hooks/usePriceAlerts";
 import { usePersistentState } from "@/hooks/usePersistentState";
 import { isAudioUnlocked, onAudioState, playLeaderboardPing, unlockAudio } from "@/lib/audio";
 import { loadCoin, onLeave, saveCoin } from "@/lib/resume";
 import { TIMEFRAMES, type ScannerRow, type Timeframe } from "@/lib/types";
 import { ContractDrawer } from "./ContractDrawer";
 import { LeaderboardTable, type BoardRow } from "./LeaderboardTable";
+import { PriceAlertBanner } from "./PriceAlertBanner";
 import { StartupOverlay } from "./StartupOverlay";
 import { StatusBar } from "./StatusBar";
 import {
@@ -132,6 +134,8 @@ export function Scanner() {
     await unlockAudio();
     playLeaderboardPing(auditionVolume);
   }, [auditionVolume]);
+
+  const priceAlerts = usePriceAlertWatch(volume);
 
   // Keyboard shortcuts: 1/2/3 timeframe, T theme, / focus search, Esc clear search.
   useEffect(() => {
@@ -313,6 +317,7 @@ export function Scanner() {
         {/* Keyed by symbol: switching contracts tears down one feed (sending unsubs) and starts the next. */}
         {inspect && <ContractDrawer key={inspect} symbol={inspect} seed={board.stale ? null : seedFor(inspect, frozen?.rows ?? snap.rows)} onClose={closeDrawer} onOpenContract={openContract} />}
       </div>
+      <PriceAlertBanner fired={priceAlerts.fired} onOpen={openContract} onDismiss={priceAlerts.dismiss} />
       {/* Sibling of the container, so its backdrop blur covers the whole viewport. */}
       {!snap.resumed && <StartupOverlay marketLoaded={!loading} drawerOpen={inspect !== null} />}
     </>

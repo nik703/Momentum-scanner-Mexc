@@ -99,6 +99,18 @@ export function playLeaderboardPing(volume: number): void {
   tone(c, 1320, t + 0.09, scaledPeak(0.16, volume), 0.18);
 }
 
+/** Price alert: a double ping (1319 Hz), three times. */
+export function playPriceAlert(volume: number): void {
+  if (!(volume > 0)) return;
+  const c = runningCtx();
+  if (!c) return;
+  const t = c.currentTime + 0.01;
+  for (let i = 0; i < 3; i++) {
+    tone(c, 1319, t + i * 0.55, scaledPeak(0.2, volume), 0.12);
+    tone(c, 1319, t + i * 0.55 + 0.14, scaledPeak(0.2, volume), 0.16);
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Liquidation pings + 90ms cadence limiter                            */
 /* ------------------------------------------------------------------ */

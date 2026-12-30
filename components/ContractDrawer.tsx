@@ -23,6 +23,8 @@ import { averageTrueRange, detectChartFormation, type Formation } from "@/lib/fo
 import { CHART_TF_MS, CHART_TIMEFRAMES, isSubMinute, tfLabel, type ChartTf } from "@/lib/timeframes";
 import type { ContractFeed, ContractSeed, ContractSnapshot } from "@/lib/contractFeed";
 import { mergeLiqEvents } from "@/lib/liqBuckets";
+import { usePriceAlerts } from "@/hooks/usePriceAlerts";
+import { addAlert, MAX_ALERTS, removeAlert } from "@/lib/priceAlerts";
 import type { Trade } from "@/lib/candles";
 import type { Candle } from "@/lib/types";
 import { fmtPct, fmtUsd1, makePriceFormatter } from "@/lib/format";
@@ -543,6 +545,8 @@ function InspectorBody({
     liqVwap15m: liqs.liqVwap15m,
     liqEvents,
   });
+  const allAlerts = usePriceAlerts();
+  const alerts = useMemo(() => allAlerts.filter((a) => a.symbol === symbol), [allAlerts, symbol]);
   const chartTf = tf === "1m" ? "1M" : tf === "10s" ? "10S" : tf === "1s" ? "1S" : "TF";
 
   // Same decimals as the price strip, so the watermark matches the headline price exactly.
@@ -587,6 +591,8 @@ function InspectorBody({
           liqOverlay={liqOverlay}
           liquidations={liqEvents}
           live={live}
+          alerts={alerts}
+          onAddAlert={(price, text) => addAlert(symbol, price, text, live.live().price)}
           emptyLabel={
             feed.status === "loading"
               ? `Loading ${symbol}…`
@@ -599,6 +605,23 @@ function InspectorBody({
                   : "Waiting for trades…"
           }
         />
+        {alerts.length > 0 && (
+          <div className="num mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]" data-testid="price-alerts">
+            <span className="text-[9.5px] uppercase tracking-wider text-fg-3">{allAlerts.length >= MAX_ALERTS ? `Alerts (${MAX_ALERTS} max)` : "Alerts"}</span>
+            {alerts.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                onClick={() => removeAlert(a.id)}
+                aria-label={`Delete the alert at ${a.text}`}
+                title="Delete this alert"
+                className="inline-flex h-6 items-center gap-1.5 rounded-[3px] border border-line px-2 text-alert hover:border-line-strong hover:bg-row-hover"
+              >
+                {a.text} <span aria-hidden className="text-fg-2">×</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Liquidations */}

@@ -24,6 +24,11 @@ import { clampLeaderboardLimit, FEED_SOURCES_KEY, parseFeedSources, parseLeaderb
 import { isContractSymbol } from "../lib/symbol.ts";
 import {
   anchorFor,
+  isLive,
+  offsetOf,
+  panRange,
+  panTo,
+  scaleRange,
   candleX,
   clampBars,
   computeViewport,
@@ -53,7 +58,7 @@ import {
 import { normalizeDeals } from "../lib/mexc.ts";
 import { bucketLiquidations, liqBarLayout, TF_BUCKET_MS } from "../lib/liqBuckets.ts";
 import { binanceStreams, binanceUrl, bybitTopic, LiquidationFeed, okxInstIds } from "../lib/liquidationFeed.ts";
-import { diffChannels, focusChannels, tickersChannels } from "../lib/mexcSocket.ts";
+import { diffChannels, focusChannels, tickersChannels, watchChannels } from "../lib/mexcSocket.ts";
 import {
   instrumentBase,
   okxNotionalUsd,
@@ -597,6 +602,30 @@ check("90ms cadence limiter spaces a 3-exchange burst and caps backlog", () => {
 /* ------------------------------------------------------------------ */
 console.log("\n[6] Chart viewport: zoom, follow, pan, watermark");
 
+check("free pan: any offset round-trips, 5 candles always stay, and near live it follows again", () => {
+  const times = Array.from({ length: 60 }, (_, i) => T0 + i * 60_000);
+  for (const o of [0.7, 12.3, 40.5, -3.25, -20]) assert.ok(Math.abs(offsetOf(times, panTo(times, o, 36), 36) - o) < 1e-9);
+  assert.equal(offsetOf(times, panTo(times, 999, 36), 36), 55);
+  assert.equal(offsetOf(times, panTo(times, -999, 36), 36), -31);
+  assert.ok(isLive(panTo(times, 0.4, 36)));
+  const next = [...times.slice(1), T0 + 60 * 60_000];
+  assert.ok(Math.abs(offsetOf(next, panTo(times, 12.3, 36), 36) - 13.3) < 1e-9, "history stays put as bars arrive");
+  const vp = computeViewport(60, 36, -3.25, 360);
+  assert.ok(Math.abs(candleX(vp, 59) - (360 - 3.75 * 10)) < 1e-9);
+  assert.equal(indexAtX(vp, 355), -1);
+});
+check("price range: a drag moves it with the pointer, an axis drag stretches it around the middle", () => {
+  assert.deepEqual(panRange({ lo: 100, hi: 200 }, 50, 100), { lo: 150, hi: 250 });
+  const r = scaleRange({ lo: 100, hi: 200 }, 50, 100);
+  assert.ok(r.hi - r.lo > 100 && Math.abs((r.hi + r.lo) / 2 - 150) < 1e-9);
+  assert.ok(scaleRange({ lo: 100, hi: 200 }, -1e4, 100).hi > scaleRange({ lo: 100, hi: 200 }, -1e4, 100).lo);
+});
+check("coins with a price alert keep their ticker while another coin is open", () => {
+  const keys = (focus: string | null) => watchChannels(["BTC_USDT", "ETH_USDT"], focus).map((c) => c.key);
+  assert.deepEqual(keys("BTC_USDT"), ["ticker:ETH_USDT"]);
+  assert.deepEqual(keys("SOL_USDT"), ["ticker:BTC_USDT", "ticker:ETH_USDT"]);
+  assert.deepEqual(keys(null), []);
+});
 check("zoom clamps to [10, capacity] and always moves >= 1 bar per step", () => {
   assert.equal(clampBars(3, 60), 10);
   assert.equal(clampBars(500, 120), 120);

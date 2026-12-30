@@ -3,10 +3,12 @@
  *
  * Terms:
  *  - visibleBars: candle slots across the plot (zoom level). Ranges from MIN_BARS to the buffer capacity.
- *  - rightOffset: how many bars the view is panned back from the newest candle. 0 = follow mode.
+ *  - rightOffset: how many bars the view is panned back from the newest candle. 0 = follow mode,
+ *    below 0 = empty space right of it. Fractions are fine: panning is smooth.
  *  - anchorT: while panned, the view is pinned to the open time of its rightmost candle. That way
  *    new live bars (or the 1S buffer dropping old seconds) don't drag historical inspection along.
  *    null = follow the newest bar.
+ *  - shift: what a pan adds to the anchor's whole-bar offset (see PanState).
  */
 
 export const MIN_BARS = 10;
@@ -14,6 +16,8 @@ export const DEFAULT_BARS = 36;
 /** Gap between the newest candle's slot and the Y-axis price scale (CSS px). */
 export const RIGHT_MARGIN_PX = 8;
 export const BODY_RATIO = 0.68;
+/** Candles that stay in view however far the chart is dragged. */
+export const KEEP_BARS = 5;
 
 /** Buffer capacity per timeframe: 1M = 60 bars (1h), 10S = 90 (15m), 1S = 180 (3m). */
 export function capacityFor(timeframe: "1M" | "10S" | "1S"): number {
@@ -59,6 +63,46 @@ export function anchorFor(times: readonly number[], offset: number, visibleBars:
   return o === 0 || n === 0 ? null : times[n - 1 - o];
 }
 
+export interface PanState {
+  anchorT: number | null;
+  shift: number;
+}
+export const LIVE_PAN: PanState = { anchorT: null, shift: 0 };
+export const isLive = (v: PanState) => v.anchorT === null && v.shift === 0;
+
+const clampOffset = (n: number, offset: number, bars: number) => Math.min(maxOffset(n, KEEP_BARS), Math.max(Math.min(0, KEEP_BARS - bars), offset));
+
+/** Offset of a pan state: whole bars from its anchor plus the fraction or empty space in `shift`. */
+export function offsetOf(times: readonly number[], v: PanState, bars: number): number {
+  return isLive(v) ? 0 : clampOffset(times.length, resolveOffset(times, v.anchorT, KEEP_BARS) + v.shift, bars);
+}
+
+/** Pan state for a free offset. Within half a bar of the newest candle it follows live again. */
+export function panTo(times: readonly number[], offset: number, bars: number): PanState {
+  const o = clampOffset(times.length, offset, bars);
+  if (Math.abs(o) < 0.5) return LIVE_PAN;
+  const whole = Math.max(0, Math.round(o));
+  return { anchorT: anchorFor(times, whole, KEEP_BARS), shift: o - whole };
+}
+
+export interface PriceRange {
+  lo: number;
+  hi: number;
+}
+
+/** Moves a price range with a vertical drag of `dy` px (down = higher prices come into view). */
+export function panRange(r: PriceRange, dy: number, paneH: number): PriceRange {
+  const d = (dy / Math.max(1, paneH)) * (r.hi - r.lo);
+  return { lo: r.lo + d, hi: r.hi + d };
+}
+
+/** Stretches a price range around its middle with a drag on the price axis (down = flatter candles). */
+export function scaleRange(r: PriceRange, dy: number, paneH: number): PriceRange {
+  const mid = (r.hi + r.lo) / 2;
+  const half = Math.max(((r.hi - r.lo) / 2) * Math.exp((2 * dy) / Math.max(1, paneH)), Math.abs(mid) * 1e-7);
+  return { lo: mid - half, hi: mid + half };
+}
+
 export interface Viewport {
   /** Exclusive end index of the visible slice ([start, end)). */
   end: number;
@@ -67,6 +111,8 @@ export interface Viewport {
   bodyW: number;
   /** X of the right edge of the candle plot (where the RIGHT_MARGIN_PX gap starts). */
   plotRight: number;
+  /** Bar position at plotRight: `end` for whole offsets, more with empty space on the right. */
+  right: number;
 }
 
 /**
@@ -74,21 +120,25 @@ export interface Viewport {
  * The newest visible candle sits in the rightmost slot, flush against plotRight.
  */
 export function computeViewport(n: number, visibleBars: number, rightOffset: number, plotWidth: number): Viewport {
-  const end = Math.max(0, n - rightOffset);
-  const start = Math.max(0, end - visibleBars);
+  const right = n - rightOffset;
+  const end = Math.min(n, Math.max(0, Math.ceil(right)));
+  const start = Math.min(end, Math.max(0, Math.floor(right - visibleBars)));
   const slotW = plotWidth / Math.max(1, visibleBars);
-  return { end, start, slotW, bodyW: Math.max(2, Math.floor(slotW * BODY_RATIO)), plotRight: plotWidth };
+  return { end, start, slotW, bodyW: Math.max(2, Math.floor(slotW * BODY_RATIO)), plotRight: plotWidth, right };
 }
 
-/** Center X of candle `i` (only meaningful for start <= i < end). */
+/** Center X of bar slot `i` (also before the first and after the newest candle). */
 export function candleX(vp: Viewport, i: number): number {
-  return vp.plotRight - (vp.end - 1 - i + 0.5) * vp.slotW;
+  return vp.plotRight - (vp.right - 1 - i + 0.5) * vp.slotW;
 }
+
+/** Bar slot under plot X: may be past either end of the series. */
+export const slotAtX = (vp: Viewport, x: number): number => Math.ceil(vp.right - (vp.plotRight - x) / vp.slotW) - 1;
 
 /** Candle index under plot X, or -1. */
 export function indexAtX(vp: Viewport, x: number): number {
   if (x < 0 || x > vp.plotRight) return -1;
-  const i = vp.end - 1 - Math.floor((vp.plotRight - x) / vp.slotW);
+  const i = slotAtX(vp, x);
   return i >= vp.start && i < vp.end ? i : -1;
 }
 
