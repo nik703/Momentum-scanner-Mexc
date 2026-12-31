@@ -30,8 +30,8 @@ const MIN1_MS = 60_000;
 export type BiasRegime =
   | "SHORT SQUEEZE"
   | "LONG CASCADE"
-  | "BEAR DIVERGENCE"
-  | "BULL DIVERGENCE"
+  | "BEAR FLOW DIVERGENCE"
+  | "BULL FLOW DIVERGENCE"
   | "BULL TREND"
   | "BEAR TREND"
   | "CHOP";
@@ -261,8 +261,8 @@ function liqComponent(input: BiasInput) {
 export function classifyRegime(netScore: number, cvdScore: number, priceScore: number, liqScore: number): BiasRegime {
   if (liqScore >= 10 && priceScore >= 5) return "SHORT SQUEEZE";
   if (liqScore <= -10 && priceScore <= -5) return "LONG CASCADE";
-  if (priceScore >= 6 && cvdScore <= -6 && priceScore - cvdScore >= 14) return "BEAR DIVERGENCE";
-  if (priceScore <= -6 && cvdScore >= 6 && cvdScore - priceScore >= 14) return "BULL DIVERGENCE";
+  if (priceScore >= 6 && cvdScore <= -6 && priceScore - cvdScore >= 14) return "BEAR FLOW DIVERGENCE";
+  if (priceScore <= -6 && cvdScore >= 6 && cvdScore - priceScore >= 14) return "BULL FLOW DIVERGENCE";
   if (netScore >= 12 && priceScore > 0 && cvdScore > 0) return "BULL TREND";
   if (netScore <= -12 && priceScore < 0 && cvdScore < 0) return "BEAR TREND";
   return "CHOP";

@@ -27,8 +27,8 @@ import type { ApiError, Candle, ContractDetail, ContractTicker, HistorySource } 
 
 const FLUSH_MS = 250;
 const FETCH_TIMEOUT_MS = 15_000;
-/** Candles kept on an attached bias-timeframe series (REST gives 60; live ticks may append more). */
-export const TF_SERIES_KEEP = 120;
+/** Candles kept on an attached bias-timeframe series (REST gives 200; live ticks may append more). */
+export const TF_SERIES_KEEP = 260;
 /** Clock samples (frame `ts` minus local receive time) kept for the exchange-clock estimate. */
 const CLOCK_SAMPLES = 32;
 const VENUES: ReadonlySet<string> = new Set(VENUE_ORDER);
@@ -169,7 +169,7 @@ const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !
 
 /**
  * Live data for one contract in the Inspection Drawer:
- *  - REST hydrate from /api/contract/[symbol] (60 × Min1, ticker, contract size, last 100 trades)
+ *  - REST hydrate from /api/contract/[symbol] (200 × Min1, ticker, contract size, last 100 trades)
  *  - MEXC WS (the app's single shared socket, lib/mexcSocket.ts): push.kline Min1, push.deal (raw,
  *    unaggregated trades -> 10S and 1S candles) and push.ticker for this symbol. The feed only
  *    LISTENS. The focus owner (useScanner -> mexcSocket.setFocus) sends the sub/unsub frames, so

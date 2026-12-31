@@ -138,6 +138,9 @@ export const useBgPriceSetting = () => useBoolSetting("mexc_chart_bg_price", tru
 export const CHART_FORMATIONS_KEY = "mexc_chart_formations";
 export const useChartFormationsSetting = () => useBoolSetting(CHART_FORMATIONS_KEY, true);
 
+/** MACD strip under the volume bars, with divergences. Default OFF. */
+export const useMacdSetting = () => useBoolSetting("mexc_chart_macd", false);
+
 /** Gold timeframe buttons where an unbroken formation is found. Off also stops the background checks. Default ON. */
 export const useFormationHighlightsSetting = () => useBoolSetting("mexc_formation_highlights", true);
 

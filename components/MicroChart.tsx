@@ -37,6 +37,7 @@ import { bucketLiquidations, liqBarLayout, TF_BUCKET_MS, type LiqBucket } from "
 import type { LiveView } from "@/lib/contractFeed";
 import type { LiqPoint } from "@/lib/liquidations";
 import { fmtPrice, fmtUsd } from "@/lib/format";
+import { computeMacd, currentDivergences, MACD_MIN, type Divergence, type Macd } from "@/lib/macd";
 import { railAt, type Formation } from "@/lib/formations";
 import { BIAS_TIMEFRAMES, TF_MS, tfLabel } from "@/lib/timeframes";
 import type { PriceAlert } from "@/lib/priceAlerts";
@@ -73,6 +74,7 @@ const AXIS_MAX_W = 96;
 const AXIS_PAD = 10; // 5px before + 5px after the label text
 const TIME_H = 16; // bottom time axis
 const VOL_SHARE = 0.22; // share of plot height used by the volume histogram
+const MACD_H = 64; // MACD strip under the volume bars
 const GAP = 6; // gap between price and volume panes
 const ZOOM_STEP = 1.25; // per +/- click
 const DRAG_THRESHOLD_PX = 3;
@@ -105,6 +107,8 @@ interface Palette {
   liqLong: string;
   liqShort: string;
   alert: string;
+  macd: string;
+  signal: string;
 }
 
 /**
@@ -130,6 +134,8 @@ function readPalette(el: Element): Palette {
     liqLong: v("--liq-long", "#a855f7"),
     liqShort: v("--liq-short", "#facc15"),
     alert: v("--alert", "#f59e0b"),
+    macd: v("--bias-price-pos", "#06b6d4"),
+    signal: v("--bias-price-neg", "#f97316"),
   };
 }
 
@@ -265,6 +271,8 @@ interface PaintInput {
   axisW: number;
   /** Candle interval for time labels on "TF". */
   intervalMs: number;
+  /** Draw the MACD strip. */
+  macd: boolean;
   /** Formation overlay (null = none / disabled). */
   formation: Formation | null;
 }
@@ -349,7 +357,8 @@ function paintChart(
     onAxis(AXIS_W);
     const axisX = Math.max(10, w - AXIS_W); // left edge of the price scale
     const plotW = Math.max(10, axisX - RIGHT_MARGIN_PX); // candle slots end 8px before the axis
-    const plotH = h - TIME_H;
+    const bottom = h - TIME_H; // of all panes
+    const plotH = bottom - (inp.macd ? MACD_H : 0); // of the volume pane
     const volH = Math.round(plotH * VOL_SHARE);
     const priceH = plotH - volH - GAP;
 
@@ -358,9 +367,11 @@ function paintChart(
     ctx.lineWidth = 1 / dpr;
     ctx.beginPath();
     ctx.moveTo(crisp(axisX, dpr), 0);
-    ctx.lineTo(crisp(axisX, dpr), plotH);
-    ctx.moveTo(0, crisp(plotH, dpr));
-    ctx.lineTo(w, crisp(plotH, dpr));
+    ctx.lineTo(crisp(axisX, dpr), bottom);
+    for (const yy of inp.macd ? [plotH, bottom] : [bottom]) {
+      ctx.moveTo(0, crisp(yy, dpr));
+      ctx.lineTo(w, crisp(yy, dpr));
+    }
     ctx.moveTo(0, crisp(priceH + GAP / 2, dpr));
     ctx.lineTo(axisX, crisp(priceH + GAP / 2, dpr));
     ctx.stroke();
@@ -379,6 +390,7 @@ function paintChart(
     canvas.dataset.bodyWidth = String(vp.bodyW);
     canvas.dataset.minBody = String(smoothActive ? MIN_BODY_SMOOTH : MIN_BODY_RAW);
 
+    canvas.dataset.divergences = "";
     if (n === 0) {
       canvas.dataset.lastBarX = "-1";
       canvas.dataset.bgFontPx = "0";
@@ -564,6 +576,11 @@ function paintChart(
     //     dashed breakout projection with its estimate label. Clipped to the price pane.
     paintFormation(ctx, inp, { fOn, fBase, vp, y, plotW, priceH, dpr, pal, font });
 
+    if (inp.macd) {
+      const slot = hover && hover.x >= 0 && hover.x <= axisX ? slotAtX(vp, Math.min(hover.x, plotW)) : n - 1;
+      paintMacd(ctx, inp, { vp, y, axisX, priceH, top: plotH, at: slot >= 0 && slot < n ? slot : n - 1, dpr, pal, font });
+    }
+
     // 5c) Price alerts: a dashed line and an outlined tag, under the live price tag.
     let alertLines = 0;
     for (const a of inp.alerts) {
@@ -621,7 +638,7 @@ function paintChart(
       const xx = candleX(vp, i);
       if (xx < 22 || xx > plotW - 22 || xx - lastX < labelPx * 0.8) continue; // missing candles bring labels closer together
       lastX = xx;
-      ctx.fillText(fmtTime(candles[i].t, timeframe, intervalMs), xx, plotH + TIME_H / 2 + 1);
+      ctx.fillText(fmtTime(candles[i].t, timeframe, intervalMs), xx, bottom + TIME_H / 2 + 1);
     }
 
     // Volume label: two short lines so it always fits inside the axis (48-96px)
@@ -632,7 +649,7 @@ function paintChart(
     // 7) Crosshair (topmost): faded dashed lines on both axes, each with a tag. The vertical one snaps to a bar.
     let crossPrice: number | null = null;
     let hoverT: number | null = null;
-    if (hover && hover.y >= 0 && hover.y <= plotH) {
+    if (hover && hover.y >= 0 && hover.y <= bottom) {
       const slot = slotAtX(vp, Math.min(hover.x, plotW));
       const onPlot = hover.x >= 0 && hover.x <= axisX;
       const inPrice = hover.y <= priceH;
@@ -646,7 +663,7 @@ function paintChart(
       ctx.beginPath();
       if (onPlot) {
         ctx.moveTo(hx, 0);
-        ctx.lineTo(hx, plotH);
+        ctx.lineTo(hx, bottom);
       }
       ctx.moveTo(0, hy);
       ctx.lineTo(axisX, hy);
@@ -667,10 +684,10 @@ function paintChart(
         const tw = ctx.measureText(text).width + 8;
         const tx = Math.max(0, Math.min(axisX - tw, hx - tw / 2));
         ctx.fillStyle = pal.fg2;
-        ctx.fillRect(tx, plotH + 1, tw, TIME_H - 1);
+        ctx.fillRect(tx, bottom + 1, tw, TIME_H - 1);
         ctx.fillStyle = pal.panel;
         ctx.textAlign = "center";
-        ctx.fillText(text, tx + tw / 2, plotH + TIME_H / 2 + 1);
+        ctx.fillText(text, tx + tw / 2, bottom + TIME_H / 2 + 1);
       }
     }
     canvas.dataset.crossPrice = crossPrice === null ? "" : String(crossPrice);
@@ -818,6 +835,155 @@ function paintFormation(
   canvas.dataset.formationLabel = label;
 }
 
+/** Three significant digits, without an exponent. */
+const fmtMacd = (v: number): string => {
+  const a = Math.abs(v);
+  if (!(a > 0)) return "0";
+  return a >= 100 ? v.toFixed(0) : v.toFixed(Math.min(12, Math.max(0, 2 - Math.floor(Math.log10(a)))));
+};
+
+/** The MACD of a series, recomputed only when a candle changed (frames also come from the crosshair). */
+let macdMemo: { key: string; macd: Macd; found: Divergence[] } | null = null;
+function macdOf(candles: readonly Candle[], intervalMs: number): { macd: Macd; found: Divergence[] } {
+  const first = candles[0];
+  const l = candles[candles.length - 1];
+  const p = candles[candles.length - 2] ?? l;
+  const key = [intervalMs, candles.length, first.t, first.c, p.t, p.c, p.h, p.l, l.t, l.c, l.h, l.l].join();
+  if (macdMemo?.key !== key) {
+    const macd = computeMacd(candles.map((c) => c.c));
+    macdMemo = { key, macd, found: currentDivergences(candles, macd, candles.length - 1) }; // the newest one is still forming
+  }
+  return macdMemo;
+}
+
+/** MACD strip: histogram, both lines and their values; divergences are joined up here and on the candles. */
+function paintMacd(
+  ctx: CanvasRenderingContext2D,
+  inp: PaintInput,
+  g: {
+    vp: ReturnType<typeof computeViewport>;
+    y: (p: number) => number;
+    axisX: number;
+    priceH: number;
+    top: number;
+    /** Candle whose values are written out. */
+    at: number;
+    dpr: number;
+    pal: Palette;
+    font: (px: number, weight?: number) => string;
+  },
+): void {
+  const { vp, y, axisX, priceH, top, dpr, pal } = g;
+  const { candles } = inp;
+  const sub = inp.timeframe === "10S" || inp.timeframe === "1S";
+  ctx.textBaseline = "middle";
+  if (sub || candles.length < MACD_MIN) {
+    ctx.fillStyle = pal.fg3;
+    ctx.textAlign = "center";
+    ctx.fillText(sub ? "MACD: 1M or longer" : "MACD: not enough candles yet", axisX / 2, top + MACD_H / 2);
+    return;
+  }
+  const { macd: m, found } = macdOf(candles, inp.intervalMs);
+
+  let max = 0;
+  for (let i = vp.start; i < vp.end; i++) if (m.hist[i] === m.hist[i]) max = Math.max(max, Math.abs(m.hist[i]), Math.abs(m.macd[i]), Math.abs(m.signal[i]));
+  const textH = 14;
+  const mid = top + textH + (MACD_H - textH) / 2;
+  const half = (MACD_H - textH) / 2 - 3;
+  const my = (v: number) => mid - (max > 0 ? v / max : 0) * half;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, top, axisX, MACD_H);
+  ctx.clip();
+  ctx.strokeStyle = pal.line;
+  ctx.lineWidth = 1 / dpr;
+  ctx.beginPath();
+  ctx.moveTo(0, crisp(mid, dpr));
+  ctx.lineTo(axisX, crisp(mid, dpr));
+  ctx.stroke();
+  for (let i = vp.start; i < vp.end; i++) {
+    const v = m.hist[i];
+    if (!(Math.abs(v) > 0)) continue;
+    // Fading momentum is paler.
+    ctx.globalAlpha = Math.abs(v) < Math.abs(m.hist[i - 1]) && v * m.hist[i - 1] > 0 ? 0.35 : 0.75;
+    ctx.fillStyle = v > 0 ? pal.gain : pal.loss;
+    const vy = my(v);
+    ctx.fillRect(snap(candleX(vp, i) - vp.bodyW / 2, dpr), Math.min(vy, mid), vp.bodyW, Math.max(1 / dpr, Math.abs(vy - mid)));
+  }
+  ctx.globalAlpha = 1;
+  for (const [line, col] of [
+    [m.macd, pal.macd],
+    [m.signal, pal.signal],
+  ] as const) {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    let on = false;
+    // One more on each side, so the lines run on to the edges.
+    for (let i = Math.max(0, vp.start - 1); i < Math.min(candles.length, vp.end + 1); i++) {
+      if (line[i] !== line[i]) continue;
+      if (on) ctx.lineTo(candleX(vp, i), my(line[i]));
+      else ctx.moveTo(candleX(vp, i), my(line[i]));
+      on = true;
+    }
+    ctx.stroke();
+  }
+  for (const d of found) strokeDivergence(ctx, d, pal, candleX(vp, d.a.hi), my(d.a.hist), candleX(vp, d.b.hi), my(d.b.hist));
+  ctx.restore();
+
+  ctx.textAlign = "left";
+  let x = 4;
+  for (const [text, col] of [
+    ["MACD", pal.fg3],
+    [fmtMacd(m.macd[g.at]), pal.macd],
+    [fmtMacd(m.signal[g.at]), pal.signal],
+    [fmtMacd(m.hist[g.at]), m.hist[g.at] >= 0 ? pal.gain : pal.loss],
+  ]) {
+    if (text === "0" && !(max > 0)) continue;
+    ctx.fillStyle = col;
+    ctx.fillText(text, x, top + textH / 2 + 1);
+    x += ctx.measureText(text).width + 8;
+  }
+
+  // On the candles: the swings joined up, with the name at the newer one.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, axisX, priceH);
+  ctx.clip();
+  for (const d of found) {
+    const bear = d.kind.endsWith("BEAR");
+    const xb = candleX(vp, d.b.i);
+    const yb = y(d.b.price);
+    strokeDivergence(ctx, d, pal, candleX(vp, d.a.i), y(d.a.price), xb, yb);
+    if (xb < 0 || xb > axisX || yb < 0 || yb > priceH) continue;
+    const label = d.kind.startsWith("HIDDEN") ? d.kind : `${d.kind} DIV`;
+    ctx.font = g.font(9, 600);
+    const tw = ctx.measureText(label).width;
+    const lx = Math.max(2, Math.min(axisX - tw - 4, xb - tw / 2));
+    const ly = Math.max(8, Math.min(priceH - 8, yb + (bear ? -11 : 11)));
+    ctx.fillStyle = pal.panel;
+    ctx.fillRect(snap(lx - 2, dpr), snap(ly - 6, dpr), tw + 4, 12);
+    ctx.fillStyle = bear ? pal.loss : pal.gain;
+    ctx.fillText(label, lx, ly);
+    ctx.font = g.font(10);
+  }
+  ctx.restore();
+  ctx.canvas.dataset.divergences = found.map((d) => `${d.kind}:${d.a.i}-${d.b.i}`).join();
+}
+
+/** Solid for a regular divergence, dashed for a hidden one. */
+function strokeDivergence(ctx: CanvasRenderingContext2D, d: Divergence, pal: Palette, x0: number, y0: number, x1: number, y1: number) {
+  ctx.strokeStyle = d.kind.endsWith("BEAR") ? pal.loss : pal.gain;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash(d.kind.startsWith("HIDDEN") ? [4, 3] : []);
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
 export function MicroChart({
   candles,
   timeframe,
@@ -829,6 +995,7 @@ export function MicroChart({
   bgPrice = true,
   smooth = true,
   liqOverlay = false,
+  macd = false,
   liquidations,
   live,
   tfIntervalMs = 60_000,
@@ -858,6 +1025,8 @@ export function MicroChart({
   bgPrice?: boolean;
   /** Smooth candles on 10S/1S (setting lives in the drawer's cog). 1M and "TF" are exchange OHLC and stay raw. */
   smooth?: boolean;
+  /** MACD strip with divergences (setting lives in the drawer's cog). */
+  macd?: boolean;
   /** Draw liquidation bars over the volume bars (setting lives in the drawer's cog). */
   liqOverlay?: boolean;
   /** Cross-exchange liquidation events for this coin (rolling window + session tape). */
@@ -948,6 +1117,7 @@ export function MicroChart({
     emptyLabel,
     formatPrice,
     bgPrice,
+    macd,
     tfIntervalMs,
   });
 
@@ -1002,6 +1172,7 @@ export function MicroChart({
           formatPrice: P.formatPrice,
           axisW: axisWRef.current,
           intervalMs: P.tfIntervalMs,
+          macd: P.macd,
           formation: formationRef.current,
         },
         hoverRef.current,
@@ -1054,7 +1225,7 @@ export function MicroChart({
   // Every React render refreshes the frame inputs (before paint) and queues a frame.
   useLayoutEffect(() => {
     alertsRef.current = alerts;
-    paramsRef.current = { timeframe, visibleBars, view, smoothActive, emptyLabel, formatPrice, bgPrice, tfIntervalMs };
+    paramsRef.current = { timeframe, visibleBars, view, smoothActive, emptyLabel, formatPrice, bgPrice, macd, tfIntervalMs };
     formationRef.current = formation;
     if (timeframe === "TF") candlesTfRef.current = candles;
     liqBucketsRef.current = liqByBucket;
@@ -1417,7 +1588,7 @@ export function MicroChart({
         )}
       </div>
       {/* Shorter on a phone held sideways: the page has to stay scrollable around it. */}
-      <div ref={wrapRef} className="relative w-full" style={{ height: `min(${height}px, max(150px, 45vh))` }}>
+      <div ref={wrapRef} className="relative w-full" style={{ height: `calc(min(${height}px, max(150px, 45vh)) + ${macd ? MACD_H : 0}px)` }}>
         <canvas
           ref={canvasRef}
           tabIndex={0}
@@ -1479,7 +1650,7 @@ export function MicroChart({
             data-testid="chart-live"
             title={following ? "Fit the price scale to the candles again" : "Jump back to the live bar (End)"}
             className="num absolute z-10 inline-flex h-5 items-center gap-1 rounded-[2px] border border-line-strong bg-panel px-1.5 text-[10px] font-medium uppercase tracking-wider text-fg hover:bg-row-hover"
-            style={{ right: axisW + RIGHT_MARGIN_PX + 4, bottom: TIME_H + 4 }}
+            style={{ right: axisW + RIGHT_MARGIN_PX + 4, bottom: TIME_H + 4 + (macd ? MACD_H : 0) }}
           >
             {following ? "Auto" : "Live"} <span aria-hidden>{following ? "↕" : "⇥"}</span>
           </button>

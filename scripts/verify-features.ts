@@ -151,12 +151,12 @@ check("strong bullish trend: net > +30, BULL TREND, contract size derived from c
   assert.ok(Math.abs(r.breakdown.contractSize - CS) / CS < 1e-9);
 });
 
-check("bear absorption divergence: price > +8, CVD < -8, BEAR DIVERGENCE (net stays small)", () => {
+check("bear absorption divergence: price > +8, CVD < -8, BEAR FLOW DIVERGENCE (net stays small)", () => {
   const c = market({ drift: 0.0012, baseUsd: 4e6, recentUsd: 5e6, closeLoc: 0.85 });
   const r = calculateBiasScore({ candles: c, deals: tape(c, 15, 0.2, 1, 5e6), latestPrice: c[59].c, amount24: 1e9, ...noLiq, now: NOW });
   finiteResult(r);
   assert.ok(r.priceScore > 8 && r.cvdScore < -8, JSON.stringify(r));
-  assert.equal(r.regime, "BEAR DIVERGENCE");
+  assert.equal(r.regime, "BEAR FLOW DIVERGENCE");
   assert.ok(Math.abs(r.netScore) < 10, "opposing forces cancel in the net, which is why the gauge shows them separately");
 });
 
@@ -214,8 +214,8 @@ check("zero volume / no deals / fully empty: 0.0 CHOP, no NaN or Infinity (zero-
 check("regime priority order", () => {
   assert.equal(classifyRegime(30, 10, 6, 12), "SHORT SQUEEZE");
   assert.equal(classifyRegime(-30, -10, -6, -12), "LONG CASCADE");
-  assert.equal(classifyRegime(2, -8, 8, 2), "BEAR DIVERGENCE");
-  assert.equal(classifyRegime(-2, 8, -8, 2), "BULL DIVERGENCE");
+  assert.equal(classifyRegime(2, -8, 8, 2), "BEAR FLOW DIVERGENCE");
+  assert.equal(classifyRegime(-2, 8, -8, 2), "BULL FLOW DIVERGENCE");
   assert.equal(classifyRegime(12, 1, 1, 10), "BULL TREND");
   assert.equal(classifyRegime(-12, -1, -1, -10), "BEAR TREND");
   assert.equal(classifyRegime(11.9, 6, 5.9, 0), "CHOP");
@@ -360,14 +360,14 @@ check("push.kline parses (MEXC sends volume as q)", () => {
   assert.equal(c.v, 11932);
   assert.equal(parseKlinePush({ t: "x" }), null);
 });
-check("mergeMin1 replaces the forming minute, appends new, caps at 60", () => {
+check("mergeMin1 replaces the forming minute, appends new, caps at 200", () => {
   const s: Candle[] = [];
-  for (let i = 0; i < 60; i++) mergeMin1(s, { t: i * 60_000, o: 1, h: 1, l: 1, c: 1, v: 1, a: 1 });
-  mergeMin1(s, { t: 59 * 60_000, o: 1, h: 2, l: 1, c: 2, v: 2, a: 2 });
-  assert.equal(s.length, 60);
-  assert.equal(s[59].c, 2);
-  mergeMin1(s, { t: 60 * 60_000, o: 2, h: 2, l: 2, c: 2, v: 1, a: 1 });
-  assert.equal(s.length, 60);
+  for (let i = 0; i < 200; i++) mergeMin1(s, { t: i * 60_000, o: 1, h: 1, l: 1, c: 1, v: 1, a: 1 });
+  mergeMin1(s, { t: 199 * 60_000, o: 1, h: 2, l: 1, c: 2, v: 2, a: 2 });
+  assert.equal(s.length, 200);
+  assert.equal(s[199].c, 2);
+  mergeMin1(s, { t: 200 * 60_000, o: 2, h: 2, l: 2, c: 2, v: 1, a: 1 });
+  assert.equal(s.length, 200);
   assert.equal(s[0].t, 60_000);
 });
 check("push.deal -> 1-second OHLCV buckets with turnover and flat padding", () => {

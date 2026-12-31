@@ -10,7 +10,7 @@ import { mexcKlinePacer } from "./server/pacer.ts";
 import { fetchJsonBounded, UpstreamError, UPSTREAM_TIMEOUT_MS } from "./server/upstream.ts";
 import { MAX_QTY, normalizeTimestampMs, priceNum, saneTs } from "./sanitize.ts";
 import { isContractSymbol } from "./symbol.ts";
-import { MEXC_INTERVALS, sourceLimit, toTimeframe, type BiasTimeframe } from "./timeframes.ts";
+import { MEXC_INTERVALS, sourceLimit, TF_CANDLES, toTimeframe, type BiasTimeframe } from "./timeframes.ts";
 
 const BASE = "https://contract.mexc.com/api/v1/contract";
 
@@ -265,7 +265,7 @@ export async function fetchMin15(symbol: string, limit: number, signal: AbortSig
 }
 
 /**
- * Candles for one bias timeframe (vol = contracts, amount = USDT). Native MEXC intervals return 60
+ * Candles for one bias timeframe (vol = contracts, amount = USDT). Native MEXC intervals return 200
  * candles; 3m and 12h fetch 180 × Min1 / Hour4 and fold 3:1. Throws MexcError / UpstreamError.
  */
 export async function fetchContractKlines(symbol: string, tf: BiasTimeframe, timeoutMs = UPSTREAM_TIMEOUT_MS): Promise<ContractKline[]> {
@@ -276,14 +276,14 @@ export async function fetchContractKlines(symbol: string, tf: BiasTimeframe, tim
 }
 
 /**
- * Ticker + 60×Min1 klines (+ recent trades, and contract detail for contract size), fetched in parallel.
+ * Ticker + 200×Min1 klines (+ recent trades, and contract detail for contract size), fetched in parallel.
  * Throws MexcError / UpstreamError; `.notFound` is true when the contract does not exist.
  */
 export async function fetchContractDetail(symbol: string, timeoutMs = UPSTREAM_TIMEOUT_MS): Promise<ContractDetail> {
   const q = encodeURIComponent(symbol);
   // All legs run in parallel. Trades are optional: a failure or empty list falls back to [].
   const [klineR, tickerR, infoR, dealsR] = await Promise.allSettled([
-    getJsonRetry<RawKlineFull>(`${BASE}/kline/${q}?interval=Min1&limit=60`, timeoutMs),
+    getJsonRetry<RawKlineFull>(`${BASE}/kline/${q}?interval=Min1&limit=${TF_CANDLES}`, timeoutMs),
     getJsonRetry<RawTickerFull>(`${BASE}/ticker?symbol=${q}`, timeoutMs),
     getJsonRetry<RawContractInfo>(`${BASE}/detail?symbol=${q}`, timeoutMs),
     getJson<RawDeal[]>(`${BASE}/deals/${q}?limit=100`, undefined, timeoutMs),
@@ -315,7 +315,7 @@ export async function fetchContractDetail(symbol: string, timeoutMs = UPSTREAM_T
     timestamp: tickerTs(t.timestamp),
   };
 
-  const klines = parseMexcKlines(klineR.value, 60);
+  const klines = parseMexcKlines(klineR.value, TF_CANDLES);
 
   const infoRaw = infoR.status === "fulfilled" ? infoR.value : null;
   const info = typeof infoRaw === "object" && infoRaw !== null ? infoRaw : null;

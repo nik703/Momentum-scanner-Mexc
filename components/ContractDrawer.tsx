@@ -10,6 +10,7 @@ import {
   useAudioVolume,
   useFeedSources,
   useFormationHighlightsSetting,
+  useMacdSetting,
   useSmoothSetting,
   useThemeSetting,
 } from "@/hooks/useAppSettings";
@@ -292,6 +293,7 @@ function DrawerSettings() {
   const [smooth, setSmooth] = useSmoothSetting();
   const [bgPrice, setBgPrice] = useBgPriceSetting();
   const [formations, setFormations] = useChartFormationsSetting();
+  const [macd, setMacd] = useMacdSetting();
   const [highlights, setHighlights] = useFormationHighlightsSetting();
   const audition = async (side: "LONG" | "SHORT") => {
     await unlockAudio(); // a click is a user gesture: also unlocks live pings
@@ -330,6 +332,9 @@ function DrawerSettings() {
       </SettingsRow>
       <SettingsRow label="BG price" hint="Large live price watermark behind the candles">
         <SettingsSwitch label="Background price watermark" testId="set-bg-price" checked={bgPrice} onChange={setBgPrice} />
+      </SettingsRow>
+      <SettingsRow label="MACD" hint="MACD (12, 26, 9) under the volume bars, with regular and hidden divergences. 1M and longer">
+        <SettingsSwitch label="MACD" testId="set-macd" checked={macd} onChange={setMacd} />
       </SettingsRow>
       <SettingsRow label="Chart Formations" hint="Detected wedge / triangle / channel rails and the bias-weighted breakout estimate">
         <SettingsSwitch label="Chart formations" testId="set-formations" checked={formations} onChange={setFormations} />
@@ -511,6 +516,7 @@ function InspectorBody({
   const [smooth] = useSmoothSetting();
   const [bgPrice] = useBgPriceSetting();
   const [formationsOn] = useChartFormationsSetting();
+  const [macdOn] = useMacdSetting();
   const [tf, setTf] = useChartTimeframe();
   const { enabled: sources } = useFeedSources();
   const liqs = useCrossExchangeLiquidations(symbol, feed.detail?.baseCoin, {
@@ -598,6 +604,7 @@ function InspectorBody({
           formatPrice={chartFmt}
           bgPrice={bgPrice}
           smooth={smooth}
+          macd={macdOn}
           liqOverlay={liqOverlay}
           liquidations={liqs.history}
           live={live}

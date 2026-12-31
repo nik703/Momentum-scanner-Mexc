@@ -29,8 +29,8 @@ const REGIME_TONE: Record<BiasRegime, string> = {
   "SHORT SQUEEZE": "border-gain bg-gain-tint text-gain",
   "BEAR TREND": "border-loss bg-loss-tint text-loss",
   "LONG CASCADE": "border-loss bg-loss-tint text-loss",
-  "BULL DIVERGENCE": "border-alert bg-alert-tint text-alert", // amber
-  "BEAR DIVERGENCE": "border-liq-long text-liq-long", // violet
+  "BULL FLOW DIVERGENCE": "border-alert bg-alert-tint text-alert", // amber
+  "BEAR FLOW DIVERGENCE": "border-liq-long text-liq-long", // violet
   CHOP: "border-line text-fg-2",
 };
 

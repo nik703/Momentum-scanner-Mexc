@@ -42,6 +42,7 @@ A 520px side panel on desktop, full screen on phones.
 - **Formations:** detected wedges, triangles, channels and ranges, with an estimated breakout target, or `BROKE OUT ↑` / `↓` once price has left the pattern.
 - **Chart:** drag in any direction to move around, including past the newest candle. Scroll, pinch or use `−` / `+` to zoom, and drag the price axis to stretch it (double-click it to undo). `Live ⇥` or `Auto ↕` returns to the normal view; `100%` also resets the zoom to 36 candles.
 - **Crosshair:** dashed lines with the price and time. Move the mouse over the chart; on a phone, tap or press and hold the chart, then drag to move it, and tap again to hide it.
+- **MACD:** an optional strip under the volume bars, turned on in Settings. See [MACD and divergences](#macd-and-divergences).
 - **Price alerts:** press the `+` on the price axis to be alerted once at the crosshair's price. See [Price alerts](#price-alerts).
 - **Liquidations:** forced liquidations of the same coin on eight other exchanges. Longs are purple and shorts are yellow on the chart. The panel shows 15-minute totals (longs in red on the left, shorts in green on the right), a live list of events, and totals since you opened the coin.
 
@@ -70,6 +71,7 @@ An alert goes off the first time the MEXC price reaches its level: a double ping
 | Liquidation bars on the chart | Contract page | On |
 | Smoothing for 10S and 1S candles | Contract page | On |
 | Background price | Contract page | On |
+| MACD | Contract page | Off |
 | Chart formations | Contract page | On |
 | Formation highlights (gold timeframe buttons) | Contract page | On |
 
@@ -105,7 +107,7 @@ npm run dev         # http://localhost:3000
 | Command | What it does |
 | --- | --- |
 | `npm run build` / `npm start` | Production build and server |
-| `npm test` | Unit tests: window metrics, alerts, flow bias, liquidations, formations, price alerts, reconnects, wrong device clocks, exchange fallback, request pacing, session resume |
+| `npm test` | Unit tests: window metrics, alerts, flow bias, liquidations, formations, MACD, price alerts, reconnects, wrong device clocks, exchange fallback, request pacing, session resume |
 | `npm run verify` | Checks of the bias engine, liquidation parsers and data handling |
 | `npm run typecheck` | TypeScript |
 | `npm run lint` | ESLint, no warnings allowed |
@@ -158,8 +160,8 @@ The header price, the price line and the live candle always use the same price: 
 
 | Timeframe | Candles | Source |
 | --- | --- | --- |
-| 1W to 3M | 60 | `/api/contract/{symbol}?tf=`, kept live by the stream |
-| 1M | 60 | Contract history plus the live candle stream |
+| 1W to 3M | Up to 200 | `/api/contract/{symbol}?tf=`, kept live by the stream |
+| 1M | Up to 200 | Contract history plus the live candle stream |
 | 10S | Up to 90 (15 minutes) | Built from trades |
 | 1S | Up to 180 (3 minutes) | Built from trades |
 
@@ -173,7 +175,7 @@ The header price, the price line and the live candle always use the same price: 
 | `GET /api/formations` | Contracts in the top 150 with an unbroken formation on 15M, 30M or 1H, and its lines. Requested only while **FORM** is on |
 | `GET /api/symbols` | Every active USDT perpetual, for search |
 | `GET /api/contract/{symbol}` | 1m candles, ticker, contract details and recent trades |
-| `GET /api/contract/{symbol}?tf=4h` | 60 candles; `tf` is one of `1m 3m 5m 15m 30m 1h 4h 12h 1d 1w` (`1m` returns the full response above) |
+| `GET /api/contract/{symbol}?tf=4h` | Up to 200 candles; `tf` is one of `1m 3m 5m 15m 30m 1h 4h 12h 1d 1w` (`1m` returns the full response above) |
 
 ## How the numbers are calculated
 
@@ -223,8 +225,8 @@ The label is the first rule that matches:
 | --- | --- |
 | Short squeeze | LIQ ≥ 10 and VWAP ≥ 5 |
 | Long cascade | LIQ ≤ −10 and VWAP ≤ −5 |
-| Bear divergence | VWAP ≥ 6, CVD ≤ −6, at least 14 apart |
-| Bull divergence | VWAP ≤ −6, CVD ≥ 6, at least 14 apart |
+| Bear flow divergence | VWAP ≥ 6, CVD ≤ −6, at least 14 apart |
+| Bull flow divergence | VWAP ≤ −6, CVD ≥ 6, at least 14 apart |
 | Bull trend | Score ≥ 12, with VWAP and CVD both positive |
 | Bear trend | Score ≤ −12, with VWAP and CVD both negative |
 | Chop | Anything else |
@@ -244,6 +246,22 @@ Confidence is **high** when the pattern and the bias agree and the bias is at le
 
 - **FORM** uses a scan of 15-minute candles, folded to the three windows. The server repeats it about every 2 minutes, so a new pattern can take around 5 minutes to appear. Live prices are checked continuously, so a breakout removes a coin at once. After more than 3 minutes away, the old scan is dropped and a new one starts as soon as you return.
 - **Gold buttons** are checked every second. The timeframes you aren't viewing load in the background after the page opens; turning the setting off stops that.
+
+### MACD and divergences
+
+Standard MACD (12, 26, 9) on 1M and longer. Divergences compare the last two swings in price with the histogram:
+
+| Label | Price | Histogram | Line |
+| --- | --- | --- | --- |
+| `BEAR DIV` | Higher high | Lower high | Solid |
+| `BULL DIV` | Lower low | Higher low | Solid |
+| `HIDDEN BEAR` | Lower high | Higher high, MACD line below zero | Dashed |
+| `HIDDEN BULL` | Higher low | Lower low, MACD line above zero | Dashed |
+
+- A swing needs two closed candles after it, so a signal comes slightly late but doesn't change with the next tick. The swings are 5 to 40 candles apart.
+- Only the newest bearish and newest bullish one are shown. Each goes when price passes its last swing, or after 30 candles.
+- **They haven't shown an edge.** Over 2,000 past candles of 18 coins on 5M, 15M, 1H and 4H (about 9,400 signals), price was further in the expected direction 10 candles later about half the time, much like after any other swing. Treat them as something to look at, not a signal to trade.
+- They don't affect the flow bias and make no sound.
 
 ## Liquidation sources
 
@@ -326,6 +344,7 @@ The live site counts page views with [Vercel Web Analytics](https://vercel.com/d
 | `lib/alerts.ts`, `hooks/useLeaderboardAlerts.ts`, `lib/audio.ts` | Top 10 alert rules and sounds |
 | `lib/contractFeed.ts`, `lib/candles.ts` | Live data for the open contract and candle building |
 | `lib/timeframes.ts`, `lib/tfCandles.ts` | Timeframes, exchange intervals and the candle cache |
+| `lib/macd.ts` | MACD and divergences |
 | `lib/biasScore.ts`, `lib/formations.ts` | Flow bias and formation detection |
 | `lib/formationScan.ts`, `lib/server/formations.ts`, `hooks/useFormationHighlights.ts` | Formation filter and gold timeframe buttons |
 | `lib/liqSources.ts`, `lib/liquidations.ts`, `lib/liquidationFeed.ts` | Liquidation connections, parsing and totals |

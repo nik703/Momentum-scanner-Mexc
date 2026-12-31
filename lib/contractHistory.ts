@@ -1,5 +1,5 @@
 /**
- * Venue fallbacks for the Contract Inspection Drawer's REST history (60 × Min1 candles, recent
+ * Venue fallbacks for the Contract Inspection Drawer's REST history (200 × Min1 candles, recent
  * trades, ticker) when MEXC REST is unavailable (e.g. HTTP 403 from a datacenter IP).
  *
  * Isomorphic: the server cascade (lib/server/contractFallback.ts) and the browser fallback
@@ -16,7 +16,7 @@ import {
   BYBIT_INTERVALS,
   GATE_INTERVALS,
   OKX_INTERVALS,
-  sourceLimit,
+  sourceLimit, TF_CANDLES,
   toTimeframe,
   type BiasTimeframe,
   type VenueInterval,
@@ -33,7 +33,7 @@ export interface VenueHistory {
   source: VenueId;
   /** Venue instrument actually used, e.g. "BTCUSDT", "PEPE-USDT-SWAP". */
   venueSymbol: string;
-  /** Oldest first, ≤ 60. vol = base coin, amount = USDT. */
+  /** Oldest first, ≤ 200. vol = base coin, amount = USDT. */
   candles: ContractKline[];
   /** Oldest first, ≤ 100. vol = base coin. */
   deals: ContractTrade[];
@@ -63,7 +63,7 @@ export interface VenueOptions {
   skip?: ReadonlySet<VenueId>;
 }
 
-const KLINES = 60;
+const KLINES = TF_CANDLES;
 const TRADES = 100;
 
 type Obj = Record<string, unknown>;
@@ -442,7 +442,7 @@ export async function fetchVenueHistory(
 export interface VenueKlines {
   source: VenueId;
   venueSymbol: string;
-  /** Oldest first, ≤ 60, already folded to the timeframe. vol = base coin, amount = USDT. */
+  /** Oldest first, ≤ 200, already folded to the timeframe. vol = base coin, amount = USDT. */
   candles: ContractKline[];
 }
 

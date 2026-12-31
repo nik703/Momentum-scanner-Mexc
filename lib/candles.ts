@@ -2,7 +2,7 @@ import { finiteNum, MAX_QTY, normalizeTimestampMs, priceNum, saneTs, trueNow } f
 import type { Candle, ContractKline } from "./types.ts";
 
 export const MIN1_MS = 60_000;
-export const MIN1_KEEP = 60;
+export const MIN1_KEEP = 200;
 export const SEC1_KEEP = 180; // 3 minutes
 /** Hard cap on 1S candles (alias of SEC1_KEEP, named for the security audit's buffer table). */
 export const MAX_1S_CANDLES = SEC1_KEEP;
