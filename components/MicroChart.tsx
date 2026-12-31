@@ -74,7 +74,7 @@ const AXIS_MAX_W = 96;
 const AXIS_PAD = 10; // 5px before + 5px after the label text
 const TIME_H = 16; // bottom time axis
 const VOL_SHARE = 0.22; // share of plot height used by the volume histogram
-const MACD_H = 64; // MACD strip under the volume bars
+const MACD_H = 88; // MACD strip under the volume bars
 const GAP = 6; // gap between price and volume panes
 const ZOOM_STEP = 1.25; // per +/- click
 const DRAG_THRESHOLD_PX = 3;
@@ -107,8 +107,6 @@ interface Palette {
   liqLong: string;
   liqShort: string;
   alert: string;
-  macd: string;
-  signal: string;
 }
 
 /**
@@ -134,8 +132,6 @@ function readPalette(el: Element): Palette {
     liqLong: v("--liq-long", "#a855f7"),
     liqShort: v("--liq-short", "#facc15"),
     alert: v("--alert", "#f59e0b"),
-    macd: v("--bias-price-pos", "#06b6d4"),
-    signal: v("--bias-price-neg", "#f97316"),
   };
 }
 
@@ -856,7 +852,7 @@ function macdOf(candles: readonly Candle[], intervalMs: number): { macd: Macd; f
   return macdMemo;
 }
 
-/** MACD strip: histogram, both lines and their values; divergences are joined up here and on the candles. */
+/** MACD strip: the histogram and its value; divergences are joined up here and on the candles. */
 function paintMacd(
   ctx: CanvasRenderingContext2D,
   inp: PaintInput,
@@ -866,7 +862,7 @@ function paintMacd(
     axisX: number;
     priceH: number;
     top: number;
-    /** Candle whose values are written out. */
+    /** Candle whose value is written out. */
     at: number;
     dpr: number;
     pal: Palette;
@@ -886,7 +882,7 @@ function paintMacd(
   const { macd: m, found } = macdOf(candles, inp.intervalMs);
 
   let max = 0;
-  for (let i = vp.start; i < vp.end; i++) if (m.hist[i] === m.hist[i]) max = Math.max(max, Math.abs(m.hist[i]), Math.abs(m.macd[i]), Math.abs(m.signal[i]));
+  for (let i = vp.start; i < vp.end; i++) if (m.hist[i] === m.hist[i]) max = Math.max(max, Math.abs(m.hist[i]));
   const textH = 14;
   const mid = top + textH + (MACD_H - textH) / 2;
   const half = (MACD_H - textH) / 2 - 3;
@@ -912,23 +908,6 @@ function paintMacd(
     ctx.fillRect(snap(candleX(vp, i) - vp.bodyW / 2, dpr), Math.min(vy, mid), vp.bodyW, Math.max(1 / dpr, Math.abs(vy - mid)));
   }
   ctx.globalAlpha = 1;
-  for (const [line, col] of [
-    [m.macd, pal.macd],
-    [m.signal, pal.signal],
-  ] as const) {
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    let on = false;
-    // One more on each side, so the lines run on to the edges.
-    for (let i = Math.max(0, vp.start - 1); i < Math.min(candles.length, vp.end + 1); i++) {
-      if (line[i] !== line[i]) continue;
-      if (on) ctx.lineTo(candleX(vp, i), my(line[i]));
-      else ctx.moveTo(candleX(vp, i), my(line[i]));
-      on = true;
-    }
-    ctx.stroke();
-  }
   for (const d of found) strokeDivergence(ctx, d, pal, candleX(vp, d.a.hi), my(d.a.hist), candleX(vp, d.b.hi), my(d.b.hist));
   ctx.restore();
 
@@ -936,8 +915,6 @@ function paintMacd(
   let x = 4;
   for (const [text, col] of [
     ["MACD", pal.fg3],
-    [fmtMacd(m.macd[g.at]), pal.macd],
-    [fmtMacd(m.signal[g.at]), pal.signal],
     [fmtMacd(m.hist[g.at]), m.hist[g.at] >= 0 ? pal.gain : pal.loss],
   ]) {
     if (text === "0" && !(max > 0)) continue;

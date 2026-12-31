@@ -42,7 +42,7 @@ A 520px side panel on desktop, full screen on phones.
 - **Formations:** detected wedges, triangles, channels and ranges, with an estimated breakout target, or `BROKE OUT ↑` / `↓` once price has left the pattern.
 - **Chart:** drag in any direction to move around, including past the newest candle. Scroll, pinch or use `−` / `+` to zoom, and drag the price axis to stretch it (double-click it to undo). `Live ⇥` or `Auto ↕` returns to the normal view; `100%` also resets the zoom to 36 candles.
 - **Crosshair:** dashed lines with the price and time. Move the mouse over the chart; on a phone, tap or press and hold the chart, then drag to move it, and tap again to hide it.
-- **MACD:** an optional strip under the volume bars, turned on in Settings. See [MACD and divergences](#macd-and-divergences).
+- **MACD:** an optional histogram under the volume bars, turned on in Settings. See [MACD and divergences](#macd-and-divergences).
 - **Price alerts:** press the `+` on the price axis to be alerted once at the crosshair's price. See [Price alerts](#price-alerts).
 - **Liquidations:** forced liquidations of the same coin on eight other exchanges. Longs are purple and shorts are yellow on the chart. The panel shows 15-minute totals (longs in red on the left, shorts in green on the right), a live list of events, and totals since you opened the coin.
 
@@ -249,7 +249,7 @@ Confidence is **high** when the pattern and the bias agree and the bias is at le
 
 ### MACD and divergences
 
-Standard MACD (12, 26, 9) on 1M and longer. Divergences compare the last two swings in price with the histogram:
+The histogram of a standard MACD (12, 26, 9) on 1M and longer; the MACD and signal lines aren't drawn. Divergences compare the last two swings in price with the histogram:
 
 | Label | Price | Histogram | Line |
 | --- | --- | --- | --- |

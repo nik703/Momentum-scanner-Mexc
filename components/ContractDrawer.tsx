@@ -333,7 +333,7 @@ function DrawerSettings() {
       <SettingsRow label="BG price" hint="Large live price watermark behind the candles">
         <SettingsSwitch label="Background price watermark" testId="set-bg-price" checked={bgPrice} onChange={setBgPrice} />
       </SettingsRow>
-      <SettingsRow label="MACD" hint="MACD (12, 26, 9) under the volume bars, with regular and hidden divergences. 1M and longer">
+      <SettingsRow label="MACD" hint="MACD histogram (12, 26, 9) under the volume bars, with regular and hidden divergences. 1M and longer">
         <SettingsSwitch label="MACD" testId="set-macd" checked={macd} onChange={setMacd} />
       </SettingsRow>
       <SettingsRow label="Chart Formations" hint="Detected wedge / triangle / channel rails and the bias-weighted breakout estimate">
