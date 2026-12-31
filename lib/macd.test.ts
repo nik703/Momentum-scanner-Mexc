@@ -31,19 +31,45 @@ test("MACD starts at candle 34 and is zero on a flat price", () => {
 });
 
 test("regular and hidden divergences, both ways", () => {
-  // A fast rise, then a slower one to a slightly higher high.
-  const bear = legs(100, [100, 60], [120, 10], [114, 6], [121, 18], [118, 4]);
+  // A fast rise, a pullback, then a weaker rise to a slightly higher high.
+  const bear = legs(100, [100, 60], [120, 10], [108, 12], [122, 6], [118, 4]);
   assert.deepEqual(now(bear), ["BEAR"]);
   assert.deepEqual(now(mirror(bear)), ["BULL"]);
   // Downtrend: a slow bounce, then a sharper one that stops lower.
-  const hidden = legs(150, [150, 40], [110, 40], [114, 8], [100, 12], [110, 5], [107, 4]);
+  const hidden = legs(150, [150, 40], [110, 40], [116, 6], [100, 14], [112, 5], [107, 4]);
   assert.deepEqual(now(hidden), ["HIDDEN BEAR"]);
   assert.deepEqual(now(mirror(hidden)), ["HIDDEN BULL"]);
 });
 
+test("a positive peak is never matched with a negative bar", () => {
+  // The second rise is so slow that the histogram stays below zero.
+  assert.deepEqual(now(legs(100, [100, 60], [120, 10], [114, 6], [121, 18], [118, 4])), []);
+});
+
+test("joins two separate histogram peaks on the same side of zero", () => {
+  let x = 11;
+  const rnd = () => (x = (x * 16807) % 2147483647) / 2147483647 - 0.5;
+  const c = [100];
+  for (let i = 1; i < 3000; i++) c.push(c[i - 1] * (1 + rnd() * 0.02));
+  const m = computeMacd(c);
+  const all = allDivergences(series(c), m);
+  assert.ok(all.length > 30);
+  for (const { kind, a, b } of all) {
+    const s = kind.endsWith("BEAR") ? 1 : -1;
+    for (const p of [a, b]) {
+      assert.ok(p.hist * s > 0);
+      assert.ok(m.hist[p.hi - 1] * s <= p.hist * s && m.hist[p.hi + 1] * s <= p.hist * s);
+    }
+    assert.ok(Math.min(a.hist * s, b.hist * s) >= 0.25 * Math.max(a.hist * s, b.hist * s));
+    const between = m.hist.slice(a.hi + 1, b.hi).map((v) => v * s);
+    assert.ok(Math.min(...between) <= 0.5 * Math.min(a.hist * s, b.hist * s));
+  }
+});
+
 test("a signal ends when price goes past its swing", () => {
-  const bear = legs(100, [100, 60], [120, 10], [114, 6], [121, 18], [118, 4], [123, 3]);
-  assert.ok(!now(bear).includes("BEAR"));
+  const bear = legs(100, [100, 60], [120, 10], [108, 12], [122, 6], [118, 4]);
+  assert.deepEqual(now(bear), ["BEAR"]);
+  assert.ok(!now([...bear, 120, 122, 124]).includes("BEAR"));
 });
 
 test("signals never change once made", () => {

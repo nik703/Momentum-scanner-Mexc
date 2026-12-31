@@ -253,14 +253,15 @@ The histogram of a standard MACD (12, 26, 9) on 1M and longer; the MACD and sign
 
 | Label | Price | Histogram | Line |
 | --- | --- | --- | --- |
-| `BEAR DIV` | Higher high | Lower high | Solid |
-| `BULL DIV` | Lower low | Higher low | Solid |
-| `HIDDEN BEAR` | Lower high | Higher high, MACD line below zero | Dashed |
-| `HIDDEN BULL` | Higher low | Lower low, MACD line above zero | Dashed |
+| `BEAR DIV` | Higher high | Lower positive peak | Solid |
+| `BULL DIV` | Lower low | Shallower negative peak | Solid |
+| `HIDDEN BEAR` | Lower high | Higher positive peak, MACD line below zero | Dashed |
+| `HIDDEN BULL` | Higher low | Deeper negative peak, MACD line above zero | Dashed |
 
+- The histogram line joins two separate peaks on the same side of zero: positive with positive for the bearish ones, negative with negative for the bullish ones. The bars must shrink by half or cross zero in between, and the smaller peak must be at least a quarter of the larger.
 - A swing needs two closed candles after it, so a signal comes slightly late but doesn't change with the next tick. The swings are 5 to 40 candles apart.
 - Only the newest bearish and newest bullish one are shown. Each goes when price passes its last swing, or after 30 candles.
-- **They haven't shown an edge.** Over 2,000 past candles of 18 coins on 5M, 15M, 1H and 4H (about 9,400 signals), price was further in the expected direction 10 candles later about half the time, much like after any other swing. Treat them as something to look at, not a signal to trade.
+- **They haven't shown an edge.** Over 2,000 past candles of 18 coins on 5M, 15M, 1H and 4H (about 3,200 signals), price was further in the expected direction 10 candles later about half the time, much like after any other swing. Treat them as something to look at, not a signal to trade.
 - They don't affect the flow bias and make no sound.
 
 ## Liquidation sources

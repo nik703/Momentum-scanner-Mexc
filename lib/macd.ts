@@ -25,6 +25,12 @@ const LOOKBACK = 3;
 /** Differences below these don't count: price in average candle ranges, histogram as a share of its recent peak. */
 const MIN_PRICE_ATR = 0.15;
 const MIN_HIST_SHARE = 0.1;
+/** How far before a price swing its histogram peak can be, in candles (momentum usually turns first). */
+const PEAK_LEAD = 6;
+/** Between the two histogram peaks the bars must shrink to this share of the smaller one, or cross zero. */
+const MAX_DIP = 0.5;
+/** The smaller peak must be at least this share of the larger one, so a sliver of a bar isn't matched. */
+const MIN_PEAK_RATIO = 0.25;
 /** A signal is dropped this many candles after its second swing. */
 export const MAX_AGE = 30;
 
@@ -67,12 +73,29 @@ export interface Divergence {
 interface Swing {
   i: number;
   price: number;
-  /** Histogram extreme within a candle of the swing, and where it is. */
+  /** Where the histogram peak that belongs to the swing is, and its value: above zero for a high, below for a low. */
   hi: number;
   hist: number;
 }
 
-/** Swing highs (`s` = 1) or lows (`s` = -1), oldest first. `end` = number of closed candles. */
+/**
+ * The histogram peak behind a price swing at `i`: the tallest bar of the group on the swing's side of
+ * zero (above for a high, below for a low), or -1 if there is none or the bars are still shrinking
+ * from an older peak. Looks no further than the candles that confirm the swing.
+ */
+function histPeak(hist: readonly number[], i: number, s: 1 | -1): number {
+  if (!(hist[i] * s > 0)) return -1;
+  let hi = i;
+  // Back through the group, up to the dip that separates it from an older one.
+  for (let j = i - 1; j >= i - PEAK_LEAD && hist[j] * s > MAX_DIP * hist[hi] * s; j--) if (hist[j] * s > hist[hi] * s) hi = j;
+  if (hist[i + 1] * s > hist[hi] * s) hi = i + 1;
+  return hist[hi - 1] * s > hist[hi] * s || hist[hi + 1] * s > hist[hi] * s ? -1 : hi;
+}
+
+/**
+ * Swing highs (`s` = 1) or lows (`s` = -1) that have a histogram peak, oldest first. `end` = number of
+ * closed candles.
+ */
 function swings(candles: readonly Candle[], hist: readonly number[], end: number, s: 1 | -1): Swing[] {
   const at = (i: number) => (s === 1 ? candles[i].h : -candles[i].l);
   const out: Swing[] = [];
@@ -81,9 +104,8 @@ function swings(candles: readonly Candle[], hist: readonly number[], end: number
     let peak = true;
     for (let j = i - PIVOT_LEFT; j <= i + PIVOT_RIGHT && peak; j++) if (j !== i && (j < i ? at(j) >= p : at(j) > p)) peak = false;
     if (!peak) continue;
-    let hi = i;
-    for (const j of [i - 1, i + 1]) if (hist[j] * s > hist[hi] * s) hi = j;
-    out.push({ i, price: s * p, hi, hist: hist[hi] });
+    const hi = histPeak(hist, i, s);
+    if (hi >= 0) out.push({ i, price: s * p, hi, hist: hist[hi] });
   }
   return out;
 }
@@ -114,8 +136,13 @@ function divergenceAt(candles: readonly Candle[], m: Macd, all: readonly Swing[]
     let clear = true;
     for (let i = a.i + 1; i < b.i && clear; i++) if ((s === 1 ? candles[i].h : -candles[i].l) > limit) clear = false;
     if (!clear) continue;
-    if (dp > 0 && dh < 0 && a.hist * s > 0) return { kind: s === 1 ? "BEAR" : "BULL", a, b };
-    if (dp < 0 && dh > 0 && b.hist * s > 0 && m.macd[b.i] * s < 0) return { kind: s === 1 ? "HIDDEN BEAR" : "HIDDEN BULL", a, b };
+    // Two separate peaks, not two points on the same one.
+    let dip = Infinity;
+    for (let i = a.hi + 1; i < b.hi; i++) dip = Math.min(dip, m.hist[i] * s);
+    const small = Math.min(a.hist * s, b.hist * s);
+    if (dip > MAX_DIP * small || small < MIN_PEAK_RATIO * Math.max(a.hist * s, b.hist * s)) continue;
+    if (dp > 0 && dh < 0) return { kind: s === 1 ? "BEAR" : "BULL", a, b };
+    if (dp < 0 && dh > 0 && m.macd[b.i] * s < 0) return { kind: s === 1 ? "HIDDEN BEAR" : "HIDDEN BULL", a, b };
   }
   return null;
 }
