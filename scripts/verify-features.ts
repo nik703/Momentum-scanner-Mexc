@@ -506,11 +506,11 @@ check("drawer open: Rank 20 -> Rank 5 is silent, but knownTop15 updates", () => 
   const eng = new LeaderboardAlertEngine();
   let g = board(30);
   const l = board(30).map((x) => x.replace("C", "L"));
-  assert.equal(eng.tick({ gainers: g, losers: l, contextKey: ctxKey, live: true, muted: false }).reseeded, true);
+  assert.equal(eng.tick({ gainers: g, losers: l, contextKey: ctxKey, loaded: true, live: true, muted: false }).reseeded, true);
   assert.equal(eng.gainersKnownTop15.has("C20_USDT"), false);
 
   g = move(g, "C20_USDT", 5);
-  const d = eng.tick({ gainers: g, losers: l, contextKey: ctxKey, live: true, muted: true });
+  const d = eng.tick({ gainers: g, losers: l, contextKey: ctxKey, loaded: true, live: true, muted: true });
   assert.deepEqual(d.gainers, ["C20_USDT"], "entry is still detected (NEW badge)");
   assert.equal(d.audible, false, "muted: no leaderboard ping");
   assert.equal(eng.gainersKnownTop15.has("C20_USDT"), true, "registry synced silently");
@@ -520,30 +520,30 @@ check("drawer closed afterwards: no delayed burst; new outside entries ping agai
   const eng = new LeaderboardAlertEngine();
   let g = board(30);
   const l: string[] = [];
-  eng.tick({ gainers: g, losers: l, contextKey: ctxKey, live: true, muted: false });
+  eng.tick({ gainers: g, losers: l, contextKey: ctxKey, loaded: true, live: true, muted: false });
   // drawer open: two contracts enter, ticks keep flowing
   g = move(g, "C20_USDT", 5);
-  eng.tick({ gainers: g, losers: l, contextKey: ctxKey, live: true, muted: true });
+  eng.tick({ gainers: g, losers: l, contextKey: ctxKey, loaded: true, live: true, muted: true });
   g = move(g, "C25_USDT", 2);
-  eng.tick({ gainers: g, losers: l, contextKey: ctxKey, live: true, muted: true });
+  eng.tick({ gainers: g, losers: l, contextKey: ctxKey, loaded: true, live: true, muted: true });
   // drawer closes: the next tick (same ranks) must not replay those entries
-  const after = eng.tick({ gainers: g, losers: l, contextKey: ctxKey, live: true, muted: false });
+  const after = eng.tick({ gainers: g, losers: l, contextKey: ctxKey, loaded: true, live: true, muted: false });
   assert.deepEqual([after.gainers, after.audible], [[], false]);
   // a genuinely new entry from outside the Top 15 pings again
   g = move(g, "C28_USDT", 7);
-  const fresh = eng.tick({ gainers: g, losers: l, contextKey: ctxKey, live: true, muted: false });
+  const fresh = eng.tick({ gainers: g, losers: l, contextKey: ctxKey, loaded: true, live: true, muted: false });
   assert.deepEqual([fresh.gainers, fresh.audible], [["C28_USDT"], true]);
 });
 
 check("muted entries from ranks 11-15 stay silent after close (hysteresis intact)", () => {
   const eng = new LeaderboardAlertEngine();
   let g = board(30);
-  eng.tick({ gainers: g, losers: [], contextKey: ctxKey, live: true, muted: false });
+  eng.tick({ gainers: g, losers: [], contextKey: ctxKey, loaded: true, live: true, muted: false });
   g = move(g, "C13_USDT", 3);
-  assert.equal(eng.tick({ gainers: g, losers: [], contextKey: ctxKey, live: true, muted: true }).gainers.length, 0);
+  assert.equal(eng.tick({ gainers: g, losers: [], contextKey: ctxKey, loaded: true, live: true, muted: true }).gainers.length, 0);
   g = move(g, "C13_USDT", 12);
   g = move(g, "C13_USDT", 4);
-  assert.equal(eng.tick({ gainers: g, losers: [], contextKey: ctxKey, live: true, muted: false }).audible, false);
+  assert.equal(eng.tick({ gainers: g, losers: [], contextKey: ctxKey, loaded: true, live: true, muted: false }).audible, false);
 });
 
 const liq = (side: "LONG" | "SHORT", receivedAt: number): LiqEvent => ({
@@ -620,11 +620,11 @@ check("price range: a drag moves it with the pointer, an axis drag stretches it 
   assert.ok(r.hi - r.lo > 100 && Math.abs((r.hi + r.lo) / 2 - 150) < 1e-9);
   assert.ok(scaleRange({ lo: 100, hi: 200 }, -1e4, 100).hi > scaleRange({ lo: 100, hi: 200 }, -1e4, 100).lo);
 });
-check("coins with a price alert keep their ticker while another coin is open", () => {
+check("coins with a price alert keep their trades on every page, and their ticker while another coin is open", () => {
   const keys = (focus: string | null) => watchChannels(["BTC_USDT", "ETH_USDT"], focus).map((c) => c.key);
-  assert.deepEqual(keys("BTC_USDT"), ["ticker:ETH_USDT"]);
-  assert.deepEqual(keys("SOL_USDT"), ["ticker:BTC_USDT", "ticker:ETH_USDT"]);
-  assert.deepEqual(keys(null), []);
+  assert.deepEqual(keys("BTC_USDT"), ["ticker:ETH_USDT", "deal:ETH_USDT"]);
+  assert.deepEqual(keys("SOL_USDT"), ["ticker:BTC_USDT", "deal:BTC_USDT", "ticker:ETH_USDT", "deal:ETH_USDT"]);
+  assert.deepEqual(keys(null), ["deal:BTC_USDT", "deal:ETH_USDT"]);
 });
 check("zoom clamps to [10, capacity] and always moves >= 1 bar per step", () => {
   assert.equal(clampBars(3, 60), 10);
@@ -727,7 +727,7 @@ check("liquidation streams are per-coin (no market-wide subscriptions)", () => {
   assert.deepEqual(okxInstIds("SOL"), ["SOL-USDT-SWAP", "SOL-USD-SWAP"]);
   assert.ok(binanceStreams("PEPE").includes("1000pepeusdt@forceOrder"));
   assert.ok(!binanceUrl("SOL").includes("!forceOrder@arr"));
-  assert.ok(binanceUrl("SOL").startsWith("wss://fstream.binance.com/stream?streams=solusdt@forceOrder/"));
+  assert.ok(binanceUrl("SOL").startsWith("wss://fstream.binance.com/market/stream?streams=solusdt@forceOrder/"));
 });
 
 check("Binance combined-stream frames are unwrapped", () => {
@@ -848,7 +848,7 @@ check("Min1 / trade pushes: far-future or inverted bars rejected (chart can't be
   assert.equal(parseDealPush([{ p: 1, v: 1, T: 1, t: 999999999999999 }]).length, 0);
   assert.equal(parseDealPush([{ p: 1, v: 1, T: 1, t: T }]).length, 1);
 });
-check("LiqRollup: exact totals + VWAP, prunes by window", () => {
+check("LiqRollup: exact totals + VWAP, older events only leave the window", () => {
   const T = Date.now();
   const r = new LiqRollup();
   const mk = (side: "LONG" | "SHORT", usd: number, price: number, ts: number): LiqEvent =>
@@ -858,7 +858,8 @@ check("LiqRollup: exact totals + VWAP, prunes by window", () => {
   r.add(mk("LONG", 50, 10, T - 20 * 60_000));
   assert.deepEqual(r.totals(T - 15 * 60_000), { longUsd: 100, shortUsd: 300, count: 2, vwap: (10 * 100 + 20 * 300) / 400 });
   r.prune(T - 15 * 60_000);
-  assert.equal(r.size, 2);
+  assert.equal(r.totals(0).count, 2);
+  assert.deepEqual(r.points("x").map((p) => p.usd).sort((a, b) => a - b), [50, 100, 300]);
 });
 
 console.log("\n[11] Cross-exchange liquidation sources (8)");

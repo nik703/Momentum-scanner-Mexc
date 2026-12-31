@@ -1,6 +1,6 @@
-import { computeTf, liveDeltaTurnover, rollCandles, type SymbolState } from "./calculator.ts";
+import { computeTf, liveDeltaTurnover, missedCandle, rollCandles, type SymbolState } from "./calculator.ts";
 import { insideFormation, type FormationsPayload } from "./formationScan.ts";
-import { MAX_PRICE, priceNum } from "./sanitize.ts";
+import { MAX_PRICE, priceNum, setDeviceClockOff } from "./sanitize.ts";
 import type { SavedBoards } from "./resume.ts";
 import type { BootstrapPayload, BootstrapSource, BootstrapSymbol, ScannerRow, TfMetrics, Timeframe, WsStatus } from "./types.ts";
 
@@ -26,12 +26,14 @@ export interface ScannerSnapshot {
   /** Time of the flush that produced this snapshot (drives NEW-tag expiry). */
   flushedAt: number;
   error: string | null;
-  /** Rows restored from an earlier visit, from this time; null once this visit's data has landed. */
+  /** The rows are from this time (an earlier visit, or before the device slept), until a sync lands; else null. */
   staleSince: number | null;
   /** When the formation scan behind `formation` ran; null before the first one. */
   formationsAt: number | null;
   /** This visit started from restored rows (stays true). */
   resumed: boolean;
+  /** Contracts that joined in the last sync only because an earlier one had gaps: not new entries. */
+  late: ReadonlySet<string>;
 }
 
 export interface WsTicker {
@@ -42,6 +44,11 @@ export interface WsTicker {
 }
 
 const FLUSH_MS = 250;
+/** Without news, still publish this often: NEW badges run out by the snapshot's time. */
+const IDLE_FLUSH_MS = 5_000;
+/** The server's time differs from the device's by more than any cached answer's age: the device's clock is wrong. */
+const CLOCK_OFF_MS = 4 * 60_000;
+const NOBODY: ReadonlySet<string> = new Set();
 const KEEP_MISSING_MS = 15 * 60_000;
 /** A fallback venue priced further than this from MEXC lists another coin under the same ticker. */
 const MAX_VENUE_GAP = 0.1;
@@ -71,11 +78,18 @@ export class ScannerStore {
     staleSince: null,
     formationsAt: null,
     resumed: false,
+    late: NOBODY,
   };
   private formations: FormationsPayload | null = null;
   /** "SYMBOL|tf" of formations the live price has left. */
   private left = new Set<string>();
   private saved: SavedBoards | null = null;
+  /** The boards from before a stretch without prices, shown (marked old) until the next sync. */
+  private away: SavedBoards | null = null;
+  private late: ReadonlySet<string> = NOBODY;
+  private hadGaps = false;
+  private clockOff = 0;
+  private askSync: (() => void) | null = null;
   private meta = {
     status: "CONNECTING" as WsStatus,
     lastTickAt: null as number | null,
@@ -123,6 +137,11 @@ export class ScannerStore {
     return this.paused;
   }
 
+  /** `sync` is called when the boards went without prices for too long to carry on from. */
+  onGap(sync: (() => void) | null) {
+    this.askSync = sync;
+  }
+
   /** Shows an earlier visit's rows, marked stale, until the first bootstrap replaces them. */
   restore(b: SavedBoards) {
     if (this.meta.bootstrapAt !== null) return;
@@ -134,7 +153,17 @@ export class ScannerStore {
   /** The boards to save for a later visit; null while there is nothing newer than the last save. */
   exportBoards(): SavedBoards | null {
     const s = this.snapshot;
-    return s.bootstrapAt === null || s.staleSince !== null || !s.rows.length ? null : { at: s.flushedAt, rows: s.rows };
+    return s.bootstrapAt === null || s.staleSince !== null || !s.rows.length ? null : { at: this.pricedAt(), rows: s.rows };
+  }
+
+  /** When the prices shown were live. */
+  private pricedAt(): number {
+    return Math.max(this.snapshot.lastTickAt ?? 0, this.snapshot.bootstrapAt ?? 0);
+  }
+
+  /** The time by the server's clock where the device's is far off: candles are cut by it. */
+  private now(): number {
+    return Date.now() - this.clockOff;
   }
 
   /** Hydrate (first call) or reconcile (subsequent calls) from /api/scanner. */
@@ -144,12 +173,17 @@ export class ScannerStore {
     // venue's. Each symbol is re-anchored and rescaled to MEXC on its first MEXC WebSocket tick.
     const foreign = (p.source ?? "MEXC") !== "MEXC";
     const next = new Map<string, SymbolState>();
+    const off = Date.now() - p.generatedAt;
+    this.clockOff = Math.abs(off) > CLOCK_OFF_MS ? off : 0;
+    setDeviceClockOff(this.clockOff);
+    const now = this.now();
+    const tickAt = (this.meta.lastTickAt ?? 0) - this.clockOff;
     for (const s of p.symbols) {
       if (!validBootstrapSymbol(s)) continue;
       const known = this.syms.get(s.symbol);
       const prev = known?.foreign ? undefined : known; // an unconfirmed venue's figures are never carried over
       // Keep the freshest price: a WS tick newer than the snapshot wins.
-      const price = prev && (this.meta.lastTickAt ?? 0) > p.generatedAt ? prev.price : s.lastPrice;
+      const price = prev && tickAt > p.generatedAt ? prev.price : s.lastPrice;
       if (prev && s.at !== undefined && prev.at === s.at) {
         // Same server candles as last time: this state already has every tick since, so keep it.
         prev.price = price;
@@ -157,16 +191,18 @@ export class ScannerStore {
         continue;
       }
       const otherCoin = foreign && prev !== undefined && !sameCoin(prev.price, s.lastPrice);
-      if (otherCoin && p.generatedAt - (prev.at ?? 0) < KEEP_MISSING_MS) {
+      if (otherCoin && p.generatedAt - (prev.at ?? 0) < KEEP_MISSING_MS && !missedCandle(prev, now)) {
         next.set(s.symbol, prev); // MEXC's own recent candles, with live prices, beat another coin's
         continue;
       }
+      // 24h figures from before the server's (the boards were paused) would turn the change since into turnover.
+      const last = prev && tickAt > (s.at ?? p.generatedAt) ? prev : undefined;
       const st: SymbolState = {
         symbol: s.symbol,
         at: s.at,
         price,
-        amount24: prev?.amount24 ?? s.amount24,
-        volume24: prev?.volume24 ?? s.volume24,
+        amount24: last?.amount24 ?? s.amount24,
+        volume24: last?.volume24 ?? s.volume24,
         t: s.k.t.slice(),
         o: s.k.o.slice(),
         c: s.k.c.slice(),
@@ -190,22 +226,27 @@ export class ScannerStore {
           st.volume24 = s.volume24;
           st.foreign = true;
         }
-      } else if (prev) {
+      } else if (last) {
         st.liveDelta = liveDeltaTurnover(st, {
-          amount24: prev.amount24,
-          volume24: prev.volume24,
+          amount24: last.amount24,
+          volume24: last.volume24,
           lastPrice: price,
         });
       }
-      rollCandles(st, Date.now());
+      rollCandles(st, now);
       next.set(s.symbol, st);
     }
     // A contract whose candles the server couldn't get this time stays, with live prices.
     if (p.failed > 0) {
-      for (const [sym, prev] of this.syms) if (!next.has(sym) && !prev.foreign && p.generatedAt - (prev.at ?? 0) < KEEP_MISSING_MS) next.set(sym, prev);
+      for (const [sym, prev] of this.syms) {
+        if (!next.has(sym) && !prev.foreign && p.generatedAt - (prev.at ?? 0) < KEEP_MISSING_MS && !missedCandle(prev, now)) next.set(sym, prev);
+      }
     }
-    this.syms = next;
     const first = this.meta.bootstrapAt === null;
+    this.late = !first && this.hadGaps ? new Set([...next.keys()].filter((s) => !this.syms.has(s))) : NOBODY;
+    this.hadGaps = p.failed > 0;
+    this.away = null;
+    this.syms = next;
     this.meta.bootstrapAt = p.generatedAt;
     this.meta.source = p.source ?? "MEXC";
     this.meta.error = null;
@@ -309,11 +350,16 @@ export class ScannerStore {
 
   private flush(force = false) {
     if (this.paused && !force) return;
-    const now = Date.now();
-    for (const st of this.syms.values()) {
-      if (rollCandles(st, now)) this.dirty = true;
+    const now = this.now();
+    if (!this.away && this.meta.bootstrapAt !== null && [...this.syms.values()].some((st) => missedCandle(st, now))) {
+      this.away = { at: this.pricedAt(), rows: this.snapshot.rows };
+      this.dirty = true;
+      this.askSync?.();
     }
-    if (!this.dirty) return;
+    if (!this.away) {
+      for (const st of this.syms.values()) if (rollCandles(st, now)) this.dirty = true;
+    }
+    if (!this.dirty && Date.now() - this.snapshot.flushedAt < IDLE_FLUSH_MS) return;
     this.dirty = false;
 
     const rows: ScannerRow[] = [];
@@ -347,7 +393,7 @@ export class ScannerStore {
       nextPrev.set(st.symbol, row);
     }
     this.prevRows = nextPrev;
-    const stale = this.meta.bootstrapAt === null ? this.saved : null;
+    const stale = this.meta.bootstrapAt === null ? this.saved : this.away;
     this.snapshot = {
       rows: stale?.rows ?? rows,
       status: this.meta.status,
@@ -355,11 +401,12 @@ export class ScannerStore {
       lastTickAt: this.meta.lastTickAt,
       bootstrapAt: this.meta.bootstrapAt ?? stale?.at ?? null,
       baselineSource: this.meta.source,
-      flushedAt: now,
+      flushedAt: Date.now(),
       error: this.meta.error,
       staleSince: stale?.at ?? null,
       formationsAt: this.formations?.generatedAt ?? null,
       resumed: this.saved !== null,
+      late: this.late,
     };
     for (const l of this.listeners) l();
   }

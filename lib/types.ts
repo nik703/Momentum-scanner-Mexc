@@ -40,6 +40,8 @@ export interface BootstrapPayload {
   symbols: BootstrapSymbol[];
   /** Symbols whose kline fetch failed (they are omitted from `symbols`). */
   failed: number;
+  /** Of those, how many the server is still collecting: ask again in a few seconds. */
+  pending?: number;
 }
 
 export type Timeframe = "15M" | "30M" | "1H";

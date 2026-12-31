@@ -1,9 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
+import { mexcSocket } from "@/lib/mexcSocket";
 import { getTf, getTfError, loadTf, peekTf, subscribeTf, tfTtlMs, type TfSeries } from "@/lib/tfCandles";
 import { BIAS_TIMEFRAMES, TF_MS, type BiasTimeframe } from "@/lib/timeframes";
 import type { Candle } from "@/lib/types";
+
+/** After a failed load: the first wait, doubled each time up to the normal refresh. */
+const RETRY_MS = 8_000;
 
 /** The drawer's ContractFeed: applies every live price to an attached series in the same tick as its own buffers. */
 interface LiveSource {
@@ -52,18 +56,33 @@ export function useTfCandles(
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ttl = tfTtlMs(tf);
+    let failures = 0;
     const run = (force: boolean) => {
       loadTf(symbol, tf, { ...optsRef.current, force })
-        .catch(() => undefined)
-        .finally(() => {
-          if (!cancelled) timer = setTimeout(() => run(true), ttl);
+        .then(
+          () => {
+            failures = 0;
+            return ttl;
+          },
+          (e: unknown) => (e instanceof Error && e.message.startsWith("HTTP ") ? ttl : Math.min(ttl, RETRY_MS * 2 ** failures++)),
+        )
+        .then((wait) => {
+          clearTimeout(timer);
+          if (!cancelled) timer = setTimeout(() => run(true), wait);
         });
     };
     const hit = peekTf(symbol, tf);
     if (hit?.fresh) timer = setTimeout(() => run(true), Math.max(1_000, ttl - (Date.now() - hit.series.fetchedAt)));
     else run(false);
+    // Back after a dropped connection: the candles missed meanwhile are wanted now.
+    const off = mexcSocket.onConnected((again) => {
+      if (!again) return;
+      clearTimeout(timer);
+      run(true);
+    });
     return () => {
       cancelled = true;
+      off();
       if (timer) clearTimeout(timer);
     };
   }, [symbol, tf, native]);

@@ -17,10 +17,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: [
-    { media: "(prefers-color-scheme: dark)", color: "#090B0E" },
-    { media: "(prefers-color-scheme: light)", color: "#F4F6F8" },
-  ],
+  themeColor: "#090B0E", // follows the app's theme, not the system's: see Scanner
 };
 
 // Applies the saved theme before first paint, so the page doesn't flash the wrong theme. Default is dark.

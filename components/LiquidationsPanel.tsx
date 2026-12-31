@@ -19,7 +19,7 @@ const TapeRow = memo(function TapeRow({ e }: { e: LiqEvent }) {
   return (
     <div
       role="row"
-      className="grid h-8 grid-cols-[2.6rem_4.6rem_minmax(0,1fr)_minmax(0,1fr)_3.9rem] items-center gap-x-2 border-b border-line px-2 text-[11px] last:border-b-0 sm:px-3"
+      className="grid h-8 grid-cols-[2.4rem_4.4rem_3.4rem_minmax(0,1fr)_3.7rem] items-center gap-x-1.5 border-b border-line px-2 text-[11px] last:border-b-0 sm:grid-cols-[2.6rem_4.6rem_minmax(0,1fr)_minmax(0,1fr)_3.9rem] sm:gap-x-2 sm:px-3"
       title={`${SOURCE_BY_CODE[e.exchange]?.label ?? e.exchange} · ${e.instrument}`}
     >
       <span role="cell" className="num rounded-[2px] border border-line px-1 text-center text-[9.5px] text-fg-2">
@@ -51,6 +51,8 @@ const TapeRow = memo(function TapeRow({ e }: { e: LiqEvent }) {
 export function LiquidationsPanel({ snap, onOpenSources }: { snap: LiquidationSnapshot; onOpenSources: () => void }) {
   const { window15m: w } = snap;
   const total = w.longUsd + w.shortUsd;
+  // A venue that rejected the coin has nothing to wait for.
+  const waitingOn = snap.enabled.filter((id) => snap.status[id] !== "closed").length;
   const longShare = total > 0 ? (w.longUsd / total) * 100 : 50;
 
   return (
@@ -92,7 +94,7 @@ export function LiquidationsPanel({ snap, onOpenSources }: { snap: LiquidationSn
       <div role="table" aria-label="Liquidation tape" className="max-h-[256px] overflow-y-auto overscroll-contain">
         <div
           role="row"
-          className="sticky top-0 grid h-6 grid-cols-[2.6rem_4.6rem_minmax(0,1fr)_minmax(0,1fr)_3.9rem] items-center gap-x-2 border-b border-line bg-panel px-2 text-[9.5px] font-medium uppercase tracking-wider text-fg-3 sm:px-3"
+          className="sticky top-0 grid h-6 grid-cols-[2.4rem_4.4rem_3.4rem_minmax(0,1fr)_3.7rem] items-center gap-x-1.5 border-b border-line bg-panel px-2 text-[9.5px] font-medium uppercase tracking-wider text-fg-3 sm:grid-cols-[2.6rem_4.6rem_minmax(0,1fr)_minmax(0,1fr)_3.9rem] sm:gap-x-2 sm:px-3"
         >
           <span role="columnheader">Ex</span>
           <span role="columnheader">Side</span>
@@ -104,7 +106,9 @@ export function LiquidationsPanel({ snap, onOpenSources }: { snap: LiquidationSn
           <p className="px-3 py-5 text-center text-[11px] text-fg-3">
             {snap.enabled.length === 0
               ? "All liquidation sources are off. Enable them under Sources."
-              : `Waiting for ${snap.base} liquidations on ${snap.enabled.length} source${snap.enabled.length === 1 ? "" : "s"}. Session started; events stream live.`}
+              : waitingOn === 0
+                ? `No enabled source lists ${snap.base}.`
+                : `Waiting for ${snap.base} liquidations on ${waitingOn} source${waitingOn === 1 ? "" : "s"}. Session started; events stream live.`}
           </p>
         ) : (
           snap.tape.map((e) => <TapeRow key={e.id} e={e} />)
@@ -114,9 +118,7 @@ export function LiquidationsPanel({ snap, onOpenSources }: { snap: LiquidationSn
         <span>
           Session {snap.session.count} · L {fmtUsd(snap.session.longUsd)} · S {fmtUsd(snap.session.shortUsd)}
         </span>
-        <span>
-15M n={w.count}
-        </span>
+        <span>15M n={w.count}</span>
       </footer>
     </section>
   );

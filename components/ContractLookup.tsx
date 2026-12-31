@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useMemo, useState, type KeyboardEvent } from "react";
+import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { searchUniverse, useContractUniverse } from "@/hooks/useContractUniverse";
 import { fmtPct, fmtPrice, fmtUsd } from "@/lib/format";
 import { normalizeSymbol } from "@/lib/symbol";
@@ -27,7 +27,7 @@ export function ContractLookup({
   focused: boolean;
   className?: string;
   /**
-   * Where the (min 16rem) results list hangs: under the input from its left or right edge, or
+   * Where the (min 16rem, 22rem from sm) results list hangs: under the input from its left or right edge, or
    * "container": full width of the nearest positioned ancestor (a narrow input inside a bar).
    */
   menuAlign?: "left" | "right" | "container";
@@ -35,6 +35,7 @@ export function ContractLookup({
 }) {
   const uni = useContractUniverse();
   const listId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
 
@@ -42,14 +43,15 @@ export function ContractLookup({
   const expanded = open && query.trim().length > 0;
   const activeIdx = Math.min(active, Math.max(0, results.length - 1));
 
-  function choose(symbol: string, input: HTMLInputElement | null) {
+  function choose(symbol: string) {
+    inputRef.current?.blur(); // first, or closing the drawer would put focus (and a phone's keyboard) back here
     onOpenContract(symbol);
     setOpen(false);
     onQuery("");
-    input?.blur();
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       setOpen(true);
@@ -57,10 +59,10 @@ export function ContractLookup({
     } else if (e.key === "Enter") {
       e.preventDefault();
       const pick = expanded && results[activeIdx] ? results[activeIdx].symbol : null;
-      if (pick) return choose(pick, e.currentTarget);
+      if (pick) return choose(pick);
       // No list match (or list not loaded yet): try the typed symbol directly. The drawer shows a 404 if it doesn't exist.
       const norm = normalizeSymbol(query);
-      if (norm.ok) choose(norm.symbol, e.currentTarget);
+      if (norm.ok) choose(norm.symbol);
     } else if (e.key === "Escape") {
       // First Esc closes the list, second clears the input. The Scanner's global handler ignores inputs.
       if (expanded) {
@@ -88,6 +90,7 @@ export function ContractLookup({
           <path d="M10.5 10.5L14 14" />
         </svg>
         <input
+          ref={inputRef}
           data-symbol-search
           type="search"
           role="combobox"
@@ -111,7 +114,7 @@ export function ContractLookup({
           placeholder={placeholder}
           autoComplete="off"
           spellCheck={false}
-          className="num h-full w-full rounded-[3px] border border-line bg-canvas pl-6 pr-6 text-[12px] uppercase text-fg placeholder:normal-case placeholder:text-fg-3 focus:border-line-strong focus:outline-none"
+          className="num h-full w-full rounded-[3px] border border-line bg-canvas pl-6 pr-1.5 text-[12px] sm:pr-6 uppercase text-fg placeholder:normal-case placeholder:text-fg-3 focus:border-line-strong focus:outline-none"
         />
         <span className="pointer-events-none absolute right-1.5 hidden sm:block">
           <Kbd>/</Kbd>
@@ -124,7 +127,7 @@ export function ContractLookup({
           role="listbox"
           aria-label="Matching contracts"
           className={cx(
-            "absolute top-full z-50 mt-1 min-w-[16rem] border border-line bg-panel",
+            "absolute top-full z-50 mt-1 min-w-[16rem] border sm:min-w-[22rem] border-line bg-panel",
             menuAlign === "right" ? "right-0 w-full" : menuAlign === "container" ? "left-1 right-1" : "left-0 right-0",
           )}
         >
@@ -134,7 +137,9 @@ export function ContractLookup({
                 ? "Loading contracts…"
                 : uni.status === "error"
                   ? "Lookup unavailable. Press Enter to open the typed symbol."
-                  : "No match. Press Enter to try the typed symbol."}
+                  : normalizeSymbol(query).ok
+                    ? "No match. Press Enter to try the typed symbol."
+                    : "No match."}
             </li>
           ) : (
             results.map((r, i) => {
@@ -149,9 +154,9 @@ export function ContractLookup({
                   // mousedown (not click) fires before the input's blur closes the list
                   onMouseDown={(e) => {
                     e.preventDefault();
-                    choose(r.symbol, null);
+                    choose(r.symbol);
                   }}
-                  onMouseEnter={() => setActive(i)}
+                  onMouseMove={() => i !== activeIdx && setActive(i)} // not onMouseEnter: the list may open under a resting pointer
                   className={cx(
                     "num grid h-7 cursor-pointer grid-cols-[minmax(0,1fr)_auto_3.6rem_3.6rem] items-center gap-x-2 px-2 text-[11.5px]",
                     i === activeIdx ? "bg-row-hover text-fg" : "text-fg-2",
@@ -159,7 +164,6 @@ export function ContractLookup({
                 >
                   <span className="truncate font-medium text-fg">
                     {r.symbol.replace(/_USDT$/, "")}
-                    <span className="text-fg-3">_USDT</span>
                   </span>
                   <span className="text-right">{fmtPrice(r.lastPrice)}</span>
                   <span className={cx("text-right", chg >= 0 ? "text-gain" : "text-loss")}>{fmtPct(chg)}</span>

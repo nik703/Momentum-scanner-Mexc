@@ -1,4 +1,4 @@
-import { MAX_NOTIONAL_USD, MAX_QTY, normalizeTimestampMs, positiveNum, priceNum, safeJsonParse, saneTs } from "./sanitize.ts";
+import { MAX_NOTIONAL_USD, MAX_QTY, normalizeTimestampMs, positiveNum, priceNum, safeJsonParse, saneTs, trueNow } from "./sanitize.ts";
 import { stripMultiplier } from "./symbol.ts";
 
 /** Short venue code shown in the tape. */
@@ -16,7 +16,7 @@ export interface LiqEvent {
   instrument: string;
   /** Notional in USD. */
   usd: number;
-  /** Fill / bankruptcy price. */
+  /** Fill / bankruptcy price: the feed converts it to the open MEXC contract's units (1000PEPE vs PEPE). */
   price: number;
   /** Event time from the exchange, epoch ms. */
   ts: number;
@@ -46,12 +46,13 @@ function parse(raw: unknown): unknown {
 
 /** Exchange event time, or the local receive time when the exchange's value is missing or absurd. */
 function eventTs(candidates: readonly unknown[], receivedAt: number): number {
+  const now = receivedAt + trueNow() - Date.now(); // the device's clock can be off
   for (const c of candidates) {
     const n = posNum(c);
     const ms = n === null ? null : normalizeTimestampMs(n);
-    if (ms !== null && saneTs(ms, receivedAt)) return ms;
+    if (ms !== null && saneTs(ms, now)) return ms;
   }
-  return receivedAt;
+  return now;
 }
 
 /** A notional is kept only when it is finite and physically plausible. */
@@ -96,7 +97,7 @@ export function parseBinanceForceOrder(raw: unknown, base: string): LiqEvent[] {
     const receivedAt = Date.now();
     const ts = eventTs([o.T, f.E], receivedAt);
     out.push({
-      id: `BN:${s}:${ts}:${o.S}:${qty}`,
+      id: `BN:${s}:${ts}:${o.S}:${qty}:${price}`,
       exchange: "BN",
       side,
       instrument: s,
@@ -131,7 +132,7 @@ export function parseBybitLiquidation(raw: unknown, base: string): LiqEvent[] {
     const receivedAt = Date.now();
     const ts = eventTs([d.T, msg.ts], receivedAt);
     out.push({
-      id: `BYB:${s}:${ts}:${d.S}:${qty}`,
+      id: `BYB:${s}:${ts}:${d.S}:${qty}:${price}`,
       exchange: "BYB",
       side,
       instrument: s,
@@ -202,9 +203,9 @@ export function parseOkxLiquidation(raw: unknown, base: string, ctVals: OkxCtVal
       const receivedAt = Date.now();
       const ts = eventTs([x.ts], receivedAt);
       out.push({
-        id: `OKX:${instId}:${ts}:${x.side}:${sz}`,
+        id: `OKX:${instId}:${ts}:${x.side}:${sz}:${px}`,
         exchange: "OKX",
-          side,
+        side,
         instrument: instId,
         usd,
         price: px,
@@ -253,7 +254,7 @@ export function parseBitgetLiquidation(raw: unknown, base: string): LiqEvent[] {
     const price = priceNum(d.price);
     const usd = positiveNum(d.amount, MAX_NOTIONAL_USD);
     if (!side || !price || !usd) continue;
-    const e = event("BG", side, s, usd, price, [d.ts, msg.ts], `${str(d.ts)}:${d.side}:${usd}`);
+    const e = event("BG", side, s, usd, price, [d.ts, msg.ts], `${str(d.ts)}:${d.side}:${usd}:${price}`);
     if (e) out.push(e);
   }
   return out;
@@ -341,7 +342,7 @@ export function parseHtxLiquidation(raw: unknown, base: string): LiqEvent[] {
     const price = priceNum(d.price);
     if (!side || !price) continue;
     const usd = positiveNum(d.trade_turnover, MAX_NOTIONAL_USD) ?? (qtyNum(d.amount) ?? 0) * price;
-    const e = event("HTX", side, c, usd, price, [d.created_at, msg.ts], `${str(d.created_at)}:${d.direction}:${str(d.volume)}`);
+    const e = event("HTX", side, c, usd, price, [d.created_at, msg.ts], `${str(d.created_at)}:${d.direction}:${str(d.volume)}:${price}`);
     if (e) out.push(e);
   }
   return out;
@@ -423,67 +424,94 @@ export function totalsSince(events: readonly LiqEvent[], since: number): LiqTota
   return { longUsd, shortUsd, count };
 }
 
+/** One side's liquidations of a second or a minute, summed: what the chart and the flow bias need. */
+export type LiqPoint = Pick<LiqEvent, "id" | "ts" | "side" | "usd" | "price">;
+
+interface LiqSum {
+  longUsd: number;
+  shortUsd: number;
+  count: number;
+  /** Σ price × USD. */
+  pv: number;
+}
+
 /**
- * Exact trailing-window liquidation totals in bounded memory: per-second buckets (≤ ~1,200 for a
- * 15-minute window plus clock skew) instead of one entry per event. The event list the chart draws
- * can then be hard-capped without the gauge's totals drifting during a liquidation cascade.
+ * One source's liquidations in bounded memory, however many arrive: sums per second for the last 15
+ * minutes, and per minute before that, so the bars of closed candles stay complete all session.
  */
 export class LiqRollup {
   static readonly MAX_BUCKETS = 1_200;
-  private buckets = new Map<number, { longUsd: number; shortUsd: number; count: number; pv: number }>();
+  static readonly MAX_MINUTES = 2_880; // two days
+  private buckets = new Map<number, LiqSum>();
+  private minutes = new Map<number, LiqSum>();
 
-  add(e: LiqEvent): void {
+  add(e: Pick<LiqEvent, "ts" | "side" | "usd" | "price">): void {
     if (!(e.usd > 0) || !Number.isFinite(e.usd) || !(e.price > 0)) return;
-    const k = Math.floor(e.ts / 1000);
-    let b = this.buckets.get(k);
-    if (!b) {
-      if (this.buckets.size >= LiqRollup.MAX_BUCKETS) this.dropOldest();
-      this.buckets.set(k, (b = { longUsd: 0, shortUsd: 0, count: 0, pv: 0 }));
-    }
-    if (e.side === "LONG") b.longUsd += e.usd;
-    else b.shortUsd += e.usd;
-    b.count++;
-    b.pv += e.price * e.usd;
+    const long = e.side === "LONG";
+    LiqRollup.sum(this.buckets, Math.floor(e.ts / 1000), { longUsd: long ? e.usd : 0, shortUsd: long ? 0 : e.usd, count: 1, pv: e.price * e.usd });
+    while (this.buckets.size > LiqRollup.MAX_BUCKETS) this.toMinutes(Math.min(...this.buckets.keys()));
   }
 
-  /** Drops buckets that end before `cutoff`. Returns whether anything was removed. */
+  /** Moves seconds that end before `cutoff` to the minutes. Returns whether there were any. */
   prune(cutoff: number): boolean {
     const minKey = Math.floor(cutoff / 1000);
-    let removed = false;
-    for (const k of this.buckets.keys()) {
-      if (k < minKey) {
-        this.buckets.delete(k);
-        removed = true;
-      }
+    let moved = false;
+    for (const k of [...this.buckets.keys()]) {
+      if (k >= minKey) continue;
+      this.toMinutes(k);
+      moved = true;
     }
-    return removed;
+    while (this.minutes.size > LiqRollup.MAX_MINUTES) this.minutes.delete(Math.min(...this.minutes.keys()));
+    return moved;
   }
 
   get size(): number {
-    return this.buckets.size;
+    return this.buckets.size + this.minutes.size;
   }
 
   totals(since: number): LiqTotals & { vwap: number } {
     const minKey = Math.floor(since / 1000);
-    let longUsd = 0;
-    let shortUsd = 0;
-    let count = 0;
-    let pv = 0;
-    for (const [k, b] of this.buckets) {
-      if (k < minKey) continue;
-      longUsd += b.longUsd;
-      shortUsd += b.shortUsd;
-      count += b.count;
-      pv += b.pv;
-    }
-    const usd = longUsd + shortUsd;
-    return { longUsd, shortUsd, count, vwap: usd > 0 ? pv / usd : 0 };
+    const t: LiqSum = { longUsd: 0, shortUsd: 0, count: 0, pv: 0 };
+    for (const [k, b] of this.buckets) if (k >= minKey) LiqRollup.addTo(t, b);
+    const usd = t.longUsd + t.shortUsd;
+    return { longUsd: t.longUsd, shortUsd: t.shortUsd, count: t.count, vwap: usd > 0 ? t.pv / usd : 0 };
   }
 
-  private dropOldest() {
-    let min = Number.POSITIVE_INFINITY;
-    for (const k of this.buckets.keys()) if (k < min) min = k;
-    this.buckets.delete(min);
+  /** Everything this session. `key` makes the ids unique across sources. */
+  points(key: string): LiqPoint[] {
+    const out: LiqPoint[] = [];
+    for (const [map, ms] of [
+      [this.minutes, 60_000],
+      [this.buckets, 1_000],
+    ] as const) {
+      for (const [k, b] of map) {
+        const price = b.pv / (b.longUsd + b.shortUsd);
+        const ts = k * ms;
+        if (b.longUsd > 0) out.push({ id: `${key}:${ms}:${k}:L`, ts, side: "LONG", usd: b.longUsd, price });
+        if (b.shortUsd > 0) out.push({ id: `${key}:${ms}:${k}:S`, ts, side: "SHORT", usd: b.shortUsd, price });
+      }
+    }
+    return out;
+  }
+
+  private toMinutes(second: number) {
+    const b = this.buckets.get(second);
+    if (!b) return;
+    this.buckets.delete(second);
+    LiqRollup.sum(this.minutes, Math.floor(second / 60), b);
+  }
+
+  private static sum(map: Map<number, LiqSum>, key: number, b: LiqSum) {
+    const have = map.get(key);
+    if (have) LiqRollup.addTo(have, b);
+    else map.set(key, { ...b });
+  }
+
+  private static addTo(t: LiqSum, b: LiqSum) {
+    t.longUsd += b.longUsd;
+    t.shortUsd += b.shortUsd;
+    t.count += b.count;
+    t.pv += b.pv;
   }
 }
 

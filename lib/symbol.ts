@@ -44,6 +44,25 @@ export function stripMultiplier(asset: string): string {
   return asset.toUpperCase().replace(MULTIPLIER, "");
 }
 
+/**
+ * Leaderboard search: "sol", "1000pepe" and "BTC_USDT" find what they name. The USDT every symbol ends in
+ * doesn't count on its own, or "s" and "usd" would match them all.
+ */
+export function symbolMatcher(query: string): (symbol: string) => boolean {
+  const plain = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const q = plain(query);
+  if (!q) return () => true;
+  return (symbol) => {
+    const all = plain(symbol);
+    return all.startsWith(q) || all.replace(/USDT$/, "").includes(q) || (q.length > 4 && all.endsWith(q));
+  };
+}
+
+/** Units per quoted price: 1000 for "1000PEPE_USDT", "1000PEPEUSDT" or "PF_1000PEPEUSD", else 1. */
+export function priceMultiplier(instrument: string): number {
+  return Number(MULTIPLIER.exec(instrument.toUpperCase().replace(/^PF_/, ""))?.[0] ?? 1);
+}
+
 /** MEXC symbol -> normalized base asset: "SOL_USDT" -> "SOL", "1000PEPE_USDT" -> "PEPE". */
 export function baseAsset(symbol: string): string {
   return stripMultiplier(symbol.toUpperCase().replace(/_USDT$/, ""));

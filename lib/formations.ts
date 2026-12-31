@@ -81,6 +81,9 @@ export interface Formation {
   invalid: number;
   /** (target - current) / current × 100. */
   targetPct: number;
+  /** Whether trigger and target are worth showing: not after a breakout, nor when steep rails on a
+   *  volatile series put them at or below zero or on the wrong side of the price. */
+  estimate: boolean;
   current: number;
   /** Open time of each window candle (index -> ms), and the candle interval for extrapolation. */
   times: number[];
@@ -148,23 +151,26 @@ function fitRail(pts: readonly Pivot[], bound: "above" | "below"): Rail {
   return { m, b };
 }
 
-function pivots(c: readonly Candle[]): { highs: Pivot[]; lows: Pivot[] } {
-  const highs: Pivot[] = [];
-  const lows: Pivot[] = [];
-  for (let i = 2; i < c.length - 2; i++) {
-    const h = c[i].h;
-    const l = c[i].l;
-    if (h >= c[i - 2].h && h >= c[i - 1].h && h >= c[i + 1].h && h >= c[i + 2].h) {
-      // A flat top makes neighbours tie: keep one pivot per plateau.
-      const prev = highs[highs.length - 1];
-      if (!(prev && i - prev.i <= 2 && prev.price === h)) highs.push({ i, price: h });
-    }
-    if (l <= c[i - 2].l && l <= c[i - 1].l && l <= c[i + 1].l && l <= c[i + 2].l) {
-      const prev = lows[lows.length - 1];
-      if (!(prev && i - prev.i <= 2 && prev.price === l)) lows.push({ i, price: l });
-    }
+/**
+ * Swing points: candles at least as extreme as the two on each side. A run of equal extremes is one
+ * swing, and only when price came from and left to the same side (a pause mid-move isn't a swing).
+ */
+function swings(v: readonly number[]): Pivot[] {
+  const out: Pivot[] = [];
+  for (let i = 2, end; i < v.length - 2; i = end + 1) {
+    end = i;
+    while (end + 1 < v.length && v[end + 1] === v[i]) end++;
+    if (end > v.length - 3 || v[i - 1] >= v[i] || v[i - 2] > v[i] || v[end + 2] > v[i]) continue;
+    if (v[end + 1] > v[i]) continue;
+    const prev = out[out.length - 1];
+    if (!(prev && i - prev.i <= 2 && prev.price === v[i])) out.push({ i, price: v[i] });
   }
-  return { highs: highs.slice(-MAX_PIVOTS), lows: lows.slice(-MAX_PIVOTS) };
+  return out;
+}
+
+function pivots(c: readonly Candle[]): { highs: Pivot[]; lows: Pivot[] } {
+  const lows = swings(c.map((x) => -x.l)).map((p) => ({ i: p.i, price: -p.price }));
+  return { highs: swings(c.map((x) => x.h)).slice(-MAX_PIVOTS), lows: lows.slice(-MAX_PIVOTS) };
 }
 
 const signDir = (v: number): FormationDirection => (v >= 0 ? "BULLISH" : "BEARISH");
@@ -187,7 +193,10 @@ export function detectChartFormation(
   if (opts.intervalMs && opts.intervalMs > 0) {
     const now = opts.now ?? Date.now();
     // An unclosed candle with < 25% of its interval elapsed is mostly noise: leave it out.
-    if (now - last0.t < opts.intervalMs * 0.25) src = src.slice(0, -1);
+    if (now - last0.t < opts.intervalMs * 0.25) {
+      src = src.slice(0, -1);
+      atr = averageTrueRange(src);
+    }
   }
   const win = src.slice(-WINDOW);
   const n = win.length;
@@ -200,9 +209,8 @@ export function detectChartFormation(
   const lastIndex = n - 1;
   const heightNow = railAt(upper, lastIndex) - railAt(lower, lastIndex);
   if (!(heightNow > 0)) return null;
-  const heightStart = railAt(upper, 0) - railAt(lower, 0);
-
   const startIndex = Math.min(highs[0].i, lows[0].i);
+  const heightStart = railAt(upper, startIndex) - railAt(lower, startIndex);
   const tol = 0.1 * atr;
   let inside = 0;
   for (let i = startIndex; i <= lastIndex; i++) {
@@ -221,7 +229,7 @@ export function detectChartFormation(
 
   let pattern: FormationPattern | null = null;
   if (nu < -0.035 && nl < -0.015 && nu < nl * 1.15) pattern = "FALLING WEDGE";
-  else if (nu > 0.035 && nl > 0.015 && nl > nu * 1.15) pattern = "RISING WEDGE";
+  else if (nl > 0.035 && nu > 0.015 && nl > nu * 1.15) pattern = "RISING WEDGE";
   else if (nu < -0.03 && nl > 0.03 && apexAhead !== null && apexAhead >= 2 && apexAhead <= 24) pattern = "SYMMETRICAL TRIANGLE";
   else if (Math.abs(nu) <= 0.03 && nl > 0.03) pattern = "ASCENDING TRIANGLE";
   else if (Math.abs(nl) <= 0.03 && nu < -0.03) pattern = "DESCENDING TRIANGLE";
@@ -266,6 +274,7 @@ export function detectChartFormation(
   }
   brokeOut = outsideRails(upper, lower, src === candles ? lastIndex : lastIndex + 1, current, tol) ?? brokeOut;
 
+  const targetPct = current > 0 ? ((target - current) / current) * 100 : 0;
   const netSign: FormationDirection | null = net > 0 ? "BULLISH" : net < 0 ? "BEARISH" : null;
   const absNet = Math.abs(net);
   const confidence: FormationConfidence =
@@ -297,7 +306,8 @@ export function detectChartFormation(
     trigger,
     target,
     invalid,
-    targetPct: current > 0 ? ((target - current) / current) * 100 : 0,
+    targetPct,
+    estimate: brokeOut === null && trigger > 0 && target > 0 && (bull ? targetPct > 0 : targetPct < 0),
     current,
     times: win.map((c) => c.t),
     stepMs,

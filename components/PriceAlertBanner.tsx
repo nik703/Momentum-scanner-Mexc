@@ -2,11 +2,13 @@
 
 import type { PriceAlert } from "@/lib/priceAlerts";
 
-/** Price alerts that went off, until dismissed. Tapping one opens its coin. */
+const SHOWN = 3;
+
+/** Price alerts that went off, newest first, until dismissed. Tapping one opens its coin. */
 export function PriceAlertBanner({ fired, onOpen, onDismiss }: { fired: readonly PriceAlert[]; onOpen: (symbol: string) => void; onDismiss: (id: string) => void }) {
   return (
     <div role="alert" className="pointer-events-none fixed inset-x-2 bottom-9 z-[55] flex flex-col gap-1 sm:left-3 sm:right-auto sm:w-[320px]">
-      {fired.map((a) => (
+      {fired.slice(0, SHOWN).map((a) => (
         <div key={a.id} data-testid="price-alert-fired" className="num pointer-events-auto flex items-stretch rounded-[3px] border border-alert bg-panel text-[12px]">
           <button
             type="button"
@@ -24,6 +26,7 @@ export function PriceAlertBanner({ fired, onOpen, onDismiss }: { fired: readonly
           </button>
         </div>
       ))}
+      {fired.length > SHOWN && <div className="num self-start rounded-[3px] border border-alert bg-panel px-3 py-1 text-[11px] text-fg-2">+{fired.length - SHOWN} more</div>}
     </div>
   );
 }

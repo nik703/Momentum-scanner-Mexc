@@ -1,4 +1,4 @@
-import { plausiblePrice } from "./candles.ts";
+import { plausiblePrice, reanchor } from "./candles.ts";
 import { fetchKlinesInBrowser } from "./clientContractFallback.ts";
 import type { VenueId } from "./contractHistory.ts";
 import { isShortTimeframe, TF_MS, type BiasTimeframe } from "./timeframes.ts";
@@ -52,18 +52,22 @@ export function toCandles(klines: readonly ContractKline[], volumeUnit: "contrac
 
 /**
  * A refreshed series replaces the cached one, but the live tail is kept: the REST answer can be a
- * few seconds (CDN) behind what the WebSocket already showed.
+ * few seconds (CDN) behind what the WebSocket already showed. A live candle opens at the last price
+ * seen, which can be from long before (asleep, offline, coin closed): that open is not a high or low.
  */
 function mergeTail(next: Candle[], prev: readonly Candle[] | undefined): Candle[] {
   if (!prev?.length || !next.length) return next;
   const nl = next[next.length - 1];
-  for (const p of prev) {
-    if (p.t < nl.t) continue;
+  let joined = false;
+  for (const old of prev) {
+    if (old.t < nl.t) continue;
+    const p = old.t === nl.t ? reanchor(old, nl.o) : joined ? { ...old } : reanchor(old, nl.c);
+    joined = true;
     if (p.t === nl.t) {
       nl.h = Math.max(nl.h, p.h);
       nl.l = Math.min(nl.l, p.l);
       nl.c = p.c;
-    } else next.push({ ...p });
+    } else next.push(p);
   }
   return next;
 }

@@ -77,12 +77,19 @@ export function offsetOf(times: readonly number[], v: PanState, bars: number): n
   return isLive(v) ? 0 : clampOffset(times.length, resolveOffset(times, v.anchorT, KEEP_BARS) + v.shift, bars);
 }
 
-/** Pan state for a free offset. Within half a bar of the newest candle it follows live again. */
-export function panTo(times: readonly number[], offset: number, bars: number): PanState {
+/** Pan state for a free offset. Within half a bar of the newest candle it follows live again, unless `snap` is off (mid-drag). */
+export function panTo(times: readonly number[], offset: number, bars: number, snap = true): PanState {
   const o = clampOffset(times.length, offset, bars);
-  if (Math.abs(o) < 0.5) return LIVE_PAN;
+  if (Math.abs(o) < (snap ? 0.5 : 1e-6)) return LIVE_PAN;
   const whole = Math.max(0, Math.round(o));
   return { anchorT: anchorFor(times, whole, KEEP_BARS), shift: o - whole };
+}
+
+/** How many candles came after the one opened at `t`: a drag that began then has to count them. */
+export function barsSince(times: readonly number[], t: number): number {
+  let k = 0;
+  while (k < times.length && times[times.length - 1 - k] > t) k++;
+  return k;
 }
 
 export interface PriceRange {

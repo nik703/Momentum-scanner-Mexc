@@ -58,7 +58,8 @@ export const isSourceId = (v: unknown): v is SourceId => typeof v === "string" &
 /* Endpoints                                                           */
 /* ------------------------------------------------------------------ */
 
-const BINANCE_STREAM_BASE = "wss://fstream.binance.com/stream?streams=";
+// Liquidations are "market" data: Binance retired the unrouted /stream address in April 2026.
+const BINANCE_STREAM_BASE = "wss://fstream.binance.com/market/stream?streams=";
 const BYBIT_WS = "wss://stream.bybit.com/v5/public/linear";
 // OKX serves the same public API on :443 and :8443. :443 goes first because corporate and
 // mobile firewalls often block :8443. Reconnects rotate to the documented :8443 endpoint.
@@ -204,7 +205,7 @@ export interface SocketPlan {
   binary?: "gzip";
   /** Answers server pings; returns true when the frame was a control frame. */
   control?: (raw: string, send: (d: string) => boolean) => boolean;
-  /** A note to show when the venue rejects the subscription (e.g. not listed). */
+  /** A note for a rejected subscription (usually: not listed), shown once a retry is rejected too. */
   rejectNote?: (raw: string) => string | null;
   parse: (raw: string) => LiqEvent[];
 }

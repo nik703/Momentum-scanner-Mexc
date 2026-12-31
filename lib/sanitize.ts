@@ -33,8 +33,16 @@ export function positiveNum(v: unknown, max = Number.MAX_VALUE): number | null {
 /** A price: finite, > 0, <= MAX_PRICE. */
 export const priceNum = (v: unknown): number | null => positiveNum(v, MAX_PRICE);
 
+let clockOff = 0;
+/** Notes how far the device's clock is ahead of the server's (ms, negative when behind); 0 when it is about right. */
+export function setDeviceClockOff(ms: number): void {
+  clockOff = ms;
+}
+/** Now, by the server's clock where the device's is known to be far off. */
+export const trueNow = (): number => Date.now() - clockOff;
+
 /** True for an epoch-ms timestamp between 2015 and a few minutes in the future. */
-export function saneTs(ts: number, now = Date.now()): boolean {
+export function saneTs(ts: number, now = trueNow()): boolean {
   return Number.isFinite(ts) && ts >= MIN_TS_MS && ts <= now + MAX_FUTURE_SKEW_MS;
 }
 

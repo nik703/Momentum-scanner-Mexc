@@ -33,6 +33,7 @@ const MAX_BLOCKED = 5;
  */
 export class SeriesPool<T> {
   private entries = new Map<string, PoolEntry<T>>();
+  private givenUp = new Set<string>();
   private running: Promise<void> | null = null;
   private wanted: readonly string[] = [];
   private waiters = new Set<() => void>();
@@ -51,6 +52,16 @@ export class SeriesPool<T> {
     return symbols.filter((s) => !this.get(s));
   }
 
+  /** Wanted contracts whose candles may still arrive: missing, and not given up. */
+  pending(): string[] {
+    return this.missing().filter((s) => !this.givenUp.has(s));
+  }
+
+  /** Everything was tried: whatever is still missing (a contract without trades) isn't waited for again. */
+  giveUp() {
+    for (const s of this.missing()) this.givenUp.add(s);
+  }
+
   /** Stores another exchange's candles, unless MEXC's own are there. */
   standIn(symbol: string, value: T, via: BootstrapSource) {
     if (this.get(symbol)?.via !== "MEXC") this.put(symbol, { value, at: Date.now(), via });
@@ -58,6 +69,7 @@ export class SeriesPool<T> {
 
   private put(symbol: string, e: PoolEntry<T>) {
     this.entries.set(symbol, e);
+    this.givenUp.delete(symbol);
     for (const w of this.waiters) w();
   }
 
@@ -68,11 +80,12 @@ export class SeriesPool<T> {
       this.running = null;
       const keep = new Set(this.wanted);
       for (const [s, e] of this.entries) if (!keep.has(s) && Date.now() - e.at >= this.o.keepMs) this.entries.delete(s);
+      for (const s of this.givenUp) if (!keep.has(s)) this.givenUp.delete(s);
     });
     return this.running;
   }
 
-  /** Waits until no wanted contract is missing, `until` settles, or `ms` pass. Halfway, 90% is enough. */
+  /** Waits until no wanted contract is pending, `until` settles, or `ms` pass. Halfway, 90% is enough. */
   complete(ms: number, until: Promise<unknown>): Promise<void> {
     return new Promise((resolve) => {
       const done = () => {
@@ -82,7 +95,7 @@ export class SeriesPool<T> {
         resolve();
       };
       const check = () => {
-        if (this.missing().length <= allowed) done();
+        if (this.pending().length <= allowed) done();
       };
       let allowed = 0;
       const half = setTimeout(() => {
@@ -128,8 +141,10 @@ export class SeriesPool<T> {
         try {
           this.put(s, { value: await this.o.fetch(s, signal), at: Date.now(), via: "MEXC" });
         } catch (e) {
-          if (isRateLimited(e)) pacer.backOff(1_000);
-          else if (e instanceof UpstreamError && (e.httpStatus === 403 || e.httpStatus === 451)) blocked++;
+          if (isRateLimited(e)) {
+            pacer.backOff(1_000);
+            tries.set(s, tries.get(s)! - 1); // refused, not failed: it keeps its place in the queue
+          } else if (e instanceof UpstreamError && (e.httpStatus === 403 || e.httpStatus === 451)) blocked++;
           else if (e instanceof MexcError && e.notFound) tries.set(s, MAX_TRIES);
         } finally {
           busy.delete(s);

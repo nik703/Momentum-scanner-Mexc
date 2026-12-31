@@ -40,8 +40,8 @@ A 520px side panel on desktop, full screen on phones.
 - **Timeframes:** `1W 1D 12H 4H 1H 30M 15M 5M 3M 1M 10S 1S`. One choice drives the chart, the flow bias and formation detection. A gold button marks a timeframe where price is inside a formation that hasn't broken out.
 - **Flow bias:** a score from −50 (bearish) to +50 (bullish) over the last 15 candles of the chosen timeframe.
 - **Formations:** detected wedges, triangles, channels and ranges, with an estimated breakout target, or `BROKE OUT ↑` / `↓` once price has left the pattern.
-- **Chart:** drag in any direction to move around, including past the newest candle. Scroll, pinch or use `−` / `+` to zoom, and drag the price axis to stretch it. `Live ⇥` or `Auto ↕` returns to the normal view; `100%` also resets the zoom to 36 candles.
-- **Crosshair:** dashed lines with the price and time. Move the mouse over the chart; on a phone, tap the chart, then drag to move it, and tap again to hide it.
+- **Chart:** drag in any direction to move around, including past the newest candle. Scroll, pinch or use `−` / `+` to zoom, and drag the price axis to stretch it (double-click it to undo). `Live ⇥` or `Auto ↕` returns to the normal view; `100%` also resets the zoom to 36 candles.
+- **Crosshair:** dashed lines with the price and time. Move the mouse over the chart; on a phone, tap or press and hold the chart, then drag to move it, and tap again to hide it.
 - **Price alerts:** press the `+` on the price axis to be alerted once at the crosshair's price. See [Price alerts](#price-alerts).
 - **Liquidations:** forced liquidations of the same coin on eight other exchanges. Longs are purple and shorts are yellow on the chart. The panel shows 15-minute totals (longs in red on the left, shorts in green on the right), a live list of events, and totals since you opened the coin.
 
@@ -51,10 +51,12 @@ The flow bias and formations are rule-based estimates, not predictions.
 
 ### Price alerts
 
-An alert goes off the first time the MEXC price reaches its level: a double ping three times, and a message that opens the coin when tapped. It is then deleted. Alerts show as dashed lines on the chart and in a list below it, where a tap deletes them.
+An alert goes off the first time the MEXC price reaches its level: a double ping three times, and a message that opens the coin when tapped. It is then deleted. Alerts show as dashed lines on the chart and in a list below it, where a tap deletes them. The same list shows how many you have on other coins, and opens to delete those too.
 
 - They are saved in the browser (50 at most) and watched on every page of the app, whichever coin is open.
 - **They only work while the app is open.** Phones pause pages in the background. If price is past the level when you return, the alert goes off then; if it crossed and came back meanwhile, it was missed.
+- When several go off together, the newest three show and the rest are counted.
+- With the app open in two tabs, both show the message but only one plays the sound.
 - The sound uses the alert volume. When muted, or before your first tap on the page, only the message shows.
 
 ### Settings (⚙)
@@ -71,7 +73,7 @@ An alert goes off the first time the MEXC price reaches its level: a double ping
 | Chart formations | Contract page | On |
 | Formation highlights (gold timeframe buttons) | Contract page | On |
 
-Settings are saved in the browser, and so are the leaderboard window, the filters and the chart timeframe (15M at first). One volume level controls the top 10 chime and the liquidation pings. Browsers block sound until you interact with the page; the status bar shows `AUDIO LOCKED` until then.
+Settings are saved in the browser, and so are the leaderboard window, the filters and the chart timeframe (15M at first). One volume level controls the top 10 chime, price alerts and liquidation pings. Browsers block sound until you interact with the page; the status bar shows `AUDIO LOCKED` until then.
 
 ### Loading and coming back
 
@@ -103,7 +105,7 @@ npm run dev         # http://localhost:3000
 | Command | What it does |
 | --- | --- |
 | `npm run build` / `npm start` | Production build and server |
-| `npm test` | Unit tests: window metrics, alerts, flow bias, liquidations, formations, price alerts, reconnects, exchange fallback, request pacing, session resume |
+| `npm test` | Unit tests: window metrics, alerts, flow bias, liquidations, formations, price alerts, reconnects, wrong device clocks, exchange fallback, request pacing, session resume |
 | `npm run verify` | Checks of the bias engine, liquidation parsers and data handling |
 | `npm run typecheck` | TypeScript |
 | `npm run lint` | ESLint, no warnings allowed |
@@ -122,11 +124,11 @@ Browser ── GET /api/scanner ──► Vercel function ──► MEXC REST
             live tickers
 ```
 
-1. `/api/scanner` supplies the candle history. See [MEXC's request limit](#mexcs-request-limit) for how it is collected. It is fetched again every 60 seconds, when the tab becomes visible or the device comes back online, and after a reconnect.
+1. `/api/scanner` supplies the candle history. See [MEXC's request limit](#mexcs-request-limit) for how it is collected. It is fetched again every 60 seconds, when the tab becomes visible or the device comes back online, and after a reconnect. If the server didn't have every contract yet, it is asked again after 5 seconds.
 2. The browser's MEXC WebSocket supplies live prices and turnover in between.
 3. Metrics for all three windows are computed together, so switching windows only re-sorts data already in memory.
 
-The app uses **one** MEXC WebSocket (`lib/mexcSocket.ts`), with a heartbeat, reconnect backoff, and automatic resubscription.
+The app uses **one** MEXC WebSocket (`lib/mexcSocket.ts`), with a heartbeat, reconnect backoff, and automatic resubscription. An attempt that hasn't connected after 10 seconds is dropped and tried again.
 
 ### MEXC's request limit
 
@@ -193,6 +195,7 @@ Between syncs, new turnover is taken from the increase in MEXC's 24h figure.
 
 - An alert fires when a contract reaches ranks 1–10 and wasn't already in the top 15. A coin bouncing between 9th and 13th doesn't repeat.
 - Changing the window or a filter resets the list silently. So do a first load, a resumed session and closing a contract.
+- A contract whose data goes missing for less than 5 minutes doesn't alert again when it returns.
 - With **+VOL %** on, a coin hidden while its volume % is between −10% and 0 doesn't alert again when it returns. The same goes for a coin that leaves its formation and comes back while **FORM** is on.
 - Chimes are at least 1.5 seconds apart. None play while the feed is disconnected or a contract is open, or for the first few seconds after closing one.
 - Alerts use the full ranking, whatever the row count or search.
@@ -209,7 +212,7 @@ The score is the sum of three parts, always over the **last 15 candles of the ch
 | **VWAP** | ±15 | `15 · tanh(0.45·move + 0.35·distance from VWAP + 0.30·position in range)`, with move and distance in ATRs scaled to 15 candles (ATR × √15) |
 | **LIQ** | ±15 | Short minus long liquidations, over the larger of their total, $5k and 0.05% of 24h turnover |
 
-- **CVD source.** 1M, 10S and 1S use real trades. Trades that open positions count ×1.25 and those that close them ×0.75. On 1M, minutes before the first known trade are estimated from candles. 3M and longer estimate flow from where each candle closed within its range.
+- **CVD source.** 1M, 10S and 1S use real trades. Trades that open positions count ×1.25 and those that close them ×0.75. On 1M, minutes the known trades don't cover are estimated from candles. 3M and longer estimate flow from where each candle closed within its range.
 - **LIQ covers only what the app has received since you opened the coin**, because exchanges don't provide the history. On long timeframes it reflects the most recent events of this session, not the whole window.
 - **LIQ is cut to a fifth** when price has already recovered above a long flush or fallen back below a short squeeze.
 - A dash is shown until the timeframe has candles.
@@ -248,7 +251,7 @@ Every source is a public feed of forced liquidations. Venues that publish only o
 
 | Exchange | Channel | Meaning a long was liquidated | USD value |
 | --- | --- | --- | --- |
-| Binance | `…@forceOrder` | order side `SELL` | `ap × q` |
+| Binance | `…@forceOrder` (on `/market/stream`) | order side `SELL` | `ap × q` |
 | OKX | `liquidation-orders` | order side `sell` | linear `sz × bkPx × ctVal`, inverse `sz × ctVal` |
 | Bybit | `allLiquidation.{BASE}USDT` | **position** side `Buy` | `p × v` |
 | Bitget | `liquidation` | **position** side `buy` | `amount` |
@@ -262,6 +265,8 @@ Things to know when changing this code (`lib/liqSources.ts`, `lib/liquidations.t
 - Bybit and Bitget report the side of the **position**, not the order. Reversing it flips every event.
 - OKX can't filter this channel by coin, so the browser does it. The app connects on port 443 first, then 8443, which many firewalls block.
 - Coins that Bybit lists only with a `1000` prefix, such as `1000PEPEUSDT`, get no Bybit events.
+- Listings priced per 1,000 or more coins are converted to the MEXC contract's price.
+- Each event is kept for 15 minutes, then as per-minute totals for the chart's bars.
 - Bitget sends at most the largest long and the largest short per coin each second, so its totals can be low.
 - Binance accepts connections from some blocked regions but sends nothing. After 120 seconds of silence, its row in Settings says so in a tooltip.
 
@@ -271,7 +276,7 @@ MEXC sometimes refuses requests from cloud servers with HTTP 403. The live WebSo
 
 | Data | Fallback order |
 | --- | --- |
-| **Contract history** | Bybit → Binance → OKX → Gate.io from the server, then the same order from your browser, then live data only |
+| **Contract history** | Bybit → Binance → OKX → Gate.io from the server, then the same order from your browser, then live data only, while history is tried again (after 10 seconds, then less often, up to every 2 minutes) |
 | **Leaderboards, whole list** | A MEXC snapshot under 3 minutes old, then Binance → Bybit → OKX → Gate.io |
 | **Formation scan, whole list** | Binance → Bybit → OKX → Gate.io |
 | **Search list** | Binance → Bybit → OKX → Gate.io |
@@ -284,10 +289,10 @@ The app doesn't imitate a browser to get around a block.
 ## Security
 
 - **Headers** (`next.config.ts`): a Content Security Policy that lists every host the browser may contact, plus HSTS and protection against framing and content sniffing. A new exchange must be added to `CONNECT_SRC`, or the browser will block it.
-- **API input:** symbols must match `^[A-Z0-9]{1,20}_USDT$` and be on MEXC's active list when that list is available. Any query string other than a valid `tf` gets a 400, so nobody can bypass the cache with junk parameters.
-- **Load limits:** responses are CDN-cached, simultaneous requests share one upstream fetch, and each client is rate-limited per server instance.
+- **API input:** symbols must match `^[A-Z0-9]{1,20}_USDT$` and be on MEXC's active list when that list is available. Any query string other than a valid `tf` gets a 400, so junk parameters can't be used to get around the cache.
+- **Load limits:** responses are CDN-cached, simultaneous requests share one upstream fetch, and each client is rate-limited per server instance (contract requests: 120 at once, then 5 a second).
 - **Upstream requests:** time and size limits, and no redirects.
-- **Exchange data is untrusted:** prices, sizes and timestamps are range-checked, oversized messages are dropped, and every buffer has a fixed limit.
+- **Exchange data is untrusted:** prices, sizes and timestamps are range-checked (by the server's clock when the device's is minutes off), oversized messages are dropped, and every buffer has a fixed limit.
 - **Saved browser data is untrusted too:** it is validated when read, and bad values fall back to defaults.
 
 ## Visitor statistics

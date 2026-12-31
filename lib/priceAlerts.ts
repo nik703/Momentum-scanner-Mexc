@@ -15,7 +15,7 @@ export interface PriceAlert {
   text: string;
   /** 1: the level is above the price, -1: below, 0: the price was exactly on it, so not known yet. */
   dir: 1 | -1 | 0;
-  /** When it was set, epoch ms. */
+  /** Exchange time of the price it was set at: only newer prices count. */
   at: number;
 }
 
@@ -38,12 +38,12 @@ export function parseAlerts(raw: string | null): PriceAlert[] {
   return Array.isArray(v) ? v.slice(0, MAX_ALERTS).map(parseAlert).filter((a): a is PriceAlert => a !== null) : [];
 }
 
-/** Applies a new price: the alerts it sets off, and those that remain. Null when nothing changed. */
-export function tripAlerts(alerts: readonly PriceAlert[], symbol: string, price: number): { fired: PriceAlert[]; left: PriceAlert[] } | null {
+/** Applies a price of exchange time `ts`: the alerts it sets off, and those that remain. Null when nothing changed. */
+export function tripAlerts(alerts: readonly PriceAlert[], symbol: string, price: number, ts: number): { fired: PriceAlert[]; left: PriceAlert[] } | null {
   const fired: PriceAlert[] = [];
   let armed = false;
   const left = alerts.flatMap((a) => {
-    if (a.symbol !== symbol) return [a];
+    if (a.symbol !== symbol || ts <= a.at) return [a];
     if (a.dir === 0) {
       const dir = side(a.price, price);
       if (dir === 0) return [a];
@@ -61,13 +61,16 @@ export function tripAlerts(alerts: readonly PriceAlert[], symbol: string, price:
 const NONE: readonly PriceAlert[] = [];
 const listeners = new Set<() => void>();
 let list: readonly PriceAlert[] | null = null;
+/** Storage refused the last write: `list` is newer than what it holds. */
+let unsaved = false;
 
 function read(): readonly PriceAlert[] {
   if (typeof window === "undefined") return NONE;
+  if (unsaved && list) return list;
   try {
     return parseAlerts(window.localStorage.getItem(ALERTS_KEY));
   } catch {
-    return list ?? NONE; // storage blocked: alerts last as long as the page
+    return list ?? NONE;
   }
 }
 
@@ -75,8 +78,9 @@ function write(next: readonly PriceAlert[]) {
   list = next;
   try {
     window.localStorage.setItem(ALERTS_KEY, JSON.stringify(next));
+    unsaved = false;
   } catch {
-    /* storage blocked or full */
+    unsaved = true; // blocked or full: alerts last as long as the page
   }
   for (const l of listeners) l();
 }
@@ -90,30 +94,37 @@ export function subscribeAlerts(fn: () => void): () => void {
     list = read();
     fn();
   };
+  // A page restored by the back button slept through other tabs' changes.
+  const onShow = (e: PageTransitionEvent) => {
+    if (!e.persisted) return;
+    list = read();
+    fn();
+  };
   listeners.add(fn);
   window.addEventListener("storage", onStorage);
+  window.addEventListener("pageshow", onShow);
   return () => {
     listeners.delete(fn);
+    window.removeEventListener("pageshow", onShow);
     window.removeEventListener("storage", onStorage);
   };
 }
 
-/** `current` is MEXC's price now: it decides from which side the level has to be reached. */
-export function addAlert(symbol: string, price: number, text: string, current: number | null): void {
+/** `current` is MEXC's price at exchange time `at`: it decides from which side the level has to be reached. */
+export function addAlert(symbol: string, price: number, text: string, current: number | null, at: number): void {
   const all = read();
   if (!priceNum(price) || all.length >= MAX_ALERTS || all.some((a) => a.symbol === symbol && a.price === price)) return;
-  const at = Date.now();
-  write([...all, { id: `${symbol}:${price}:${at}`, symbol, price, text, dir: current ? side(price, current) : 0, at }]);
+  write([...all, { id: `${symbol}:${price}:${Date.now()}`, symbol, price, text, dir: current ? side(price, current) : 0, at }]);
 }
 
 export function removeAlert(id: string): void {
   write(read().filter((a) => a.id !== id));
 }
 
-/** Checks a new MEXC price and returns the alerts it set off, already deleted. */
-export function checkAlerts(symbol: string, price: number): PriceAlert[] {
-  if (!tripAlerts(getAlerts(), symbol, price)) return [];
-  const r = tripAlerts(read(), symbol, price); // another tab may have fired and deleted it just now
+/** Checks a MEXC price of exchange time `ts` and returns the alerts it set off, already deleted. */
+export function checkAlerts(symbol: string, price: number, ts: number): PriceAlert[] {
+  if (!tripAlerts(getAlerts(), symbol, price, ts)) return [];
+  const r = tripAlerts(read(), symbol, price, ts); // another tab may have fired and deleted it just now
   if (r) write(r.left);
   return r?.fired ?? [];
 }

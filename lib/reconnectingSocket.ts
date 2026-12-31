@@ -20,6 +20,11 @@ export interface ReconnectingSocketOptions {
 
 const BACKOFF_BASE = 1_000;
 const BACKOFF_MAX = 30_000;
+const STALE_MS = 60_000;
+/** An attempt that hasn't connected by then is given up. The browser itself can wait for minutes. */
+const CONNECT_MS = 10_000;
+/** Only a connection that lasted this long resets the backoff: one accepted and dropped at once must not loop every second. */
+const STABLE_MS = 10_000;
 
 /**
  * Small, dependency-free WebSocket wrapper: heartbeat, stale detection, jittered
@@ -32,13 +37,29 @@ export class ReconnectingSocket {
   private urlIndex = 0;
   private hbTimer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
+  private openedAt = 0;
   private lastMsgAt = 0;
   private closed = false;
   private status: SocketStatus = "connecting";
 
-  constructor(private readonly opts: ReconnectingSocketOptions) {
+  private readonly opts: ReconnectingSocketOptions;
+
+  // No parameter properties: the tests run with Node's type stripping, which rejects them.
+  constructor(opts: ReconnectingSocketOptions) {
+    this.opts = opts;
     this.open();
+    if (typeof document === "undefined") return;
+    window.addEventListener("online", this.wake);
+    document.addEventListener("visibilitychange", this.wake);
   }
+
+  /** Back online or back in view: don't sit out the backoff, or wait to notice a connection that died asleep. */
+  private wake = () => {
+    if (this.closed || document.hidden) return;
+    if (this.ws?.readyState === WebSocket.OPEN && Date.now() - this.lastMsgAt > (this.opts.staleMs ?? STALE_MS)) this.restart();
+    if (this.retryTimer) this.open();
+  };
 
   /** Sends only while the socket is OPEN. Returns whether it was sent. */
   send = (data: string): boolean => {
@@ -53,6 +74,10 @@ export class ReconnectingSocket {
     if (this.closed) return;
     this.closed = true;
     this.clearTimers();
+    if (typeof document !== "undefined") {
+      window.removeEventListener("online", this.wake);
+      document.removeEventListener("visibilitychange", this.wake);
+    }
     const ws = this.ws;
     this.ws = null;
     if (ws) {
@@ -84,15 +109,16 @@ export class ReconnectingSocket {
       return;
     }
     this.ws = ws;
+    this.connectTimer = setTimeout(() => this.restart(), CONNECT_MS);
     if (this.opts.binary) ws.binaryType = "arraybuffer";
 
     ws.onopen = () => {
-      this.attempts = 0;
-      this.lastMsgAt = Date.now();
+      if (this.connectTimer) clearTimeout(this.connectTimer);
+      this.openedAt = this.lastMsgAt = Date.now();
       this.setStatus("open");
       this.opts.onOpen(this.send);
       const hb = this.opts.heartbeat;
-      const stale = this.opts.staleMs ?? 60_000;
+      const stale = this.opts.staleMs ?? STALE_MS;
       this.hbTimer = setInterval(
         () => {
           if (Date.now() - this.lastMsgAt > stale) {
@@ -159,6 +185,8 @@ export class ReconnectingSocket {
   private scheduleRetry() {
     this.clearTimers();
     if (this.closed) return;
+    if (this.openedAt && Date.now() - this.openedAt >= STABLE_MS) this.attempts = 0;
+    this.openedAt = 0;
     this.setStatus(this.attempts >= 3 ? "error" : "reconnecting");
     this.urlIndex++;
     const exp = Math.min(BACKOFF_MAX, BACKOFF_BASE * 2 ** this.attempts);
@@ -169,8 +197,10 @@ export class ReconnectingSocket {
   private clearTimers() {
     if (this.hbTimer) clearInterval(this.hbTimer);
     if (this.retryTimer) clearTimeout(this.retryTimer);
+    if (this.connectTimer) clearTimeout(this.connectTimer);
     this.hbTimer = null;
     this.retryTimer = null;
+    this.connectTimer = null;
   }
 }
 

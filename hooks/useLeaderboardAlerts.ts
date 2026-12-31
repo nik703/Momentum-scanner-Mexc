@@ -22,8 +22,13 @@ interface Options {
   timeframe: Timeframe;
   /** Value of the volume filters. Changing it resets the boards silently, like a timeframe change. */
   volumeFilter: string;
-  /** Symbols just past the edge of the volume % filter: they stay known while hidden. */
+  /** Symbols just past the edge of a filter or of 0%: they stay known while hidden. */
   hold?: ReadonlySet<string>;
+  /** The boards have data (with a filter on, that filter's too). */
+  loaded: boolean;
+  /** Every contract with data, and those whose data came late (see AlertTick). */
+  tracked: ReadonlySet<string>;
+  late: ReadonlySet<string>;
   /** Live socket is CONNECTED. Rankings keep updating silently while it is not. */
   live: boolean;
   /** Shared 0..100 alert volume; 0 = muted. */
@@ -120,7 +125,7 @@ export function useLeaderboardAlerts(o: Options): LeaderboardAlerts {
       }
     }
     if (!muted.current && (resyncing.current || Date.now() < settleUntil.current)) {
-      if (o.gainers.length || o.losers.length) engine.current.reseed(o.gainers, o.losers);
+      if (o.loaded) engine.current.reseed(o.gainers, o.losers);
       return;
     }
     const d = engine.current.tick({
@@ -128,6 +133,9 @@ export function useLeaderboardAlerts(o: Options): LeaderboardAlerts {
       losers: o.losers,
       contextKey: `${o.timeframe}|${o.volumeFilter}`,
       hold: o.hold,
+      loaded: o.loaded,
+      tracked: o.tracked,
+      late: o.late,
       live: o.live,
       muted: muted.current,
     });
@@ -156,7 +164,7 @@ export function useLeaderboardAlerts(o: Options): LeaderboardAlerts {
         playLeaderboardPing(volume.current);
       }, CHIME_COOLDOWN_MS - since);
     }
-  }, [o.gainers, o.losers, o.timeframe, o.volumeFilter, o.hold, o.live]);
+  }, [o.gainers, o.losers, o.timeframe, o.volumeFilter, o.hold, o.live, o.loaded, o.tracked, o.late]);
 
   return state;
 }

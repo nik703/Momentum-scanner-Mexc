@@ -21,7 +21,7 @@ export interface BoardRow {
 /* rank | contract | price | move % | vol % | window turnover (sm+; stacked under vol % on mobile) */
 const GRID =
   "grid items-center gap-x-2 px-2 sm:px-3 " +
-  "grid-cols-[1.5rem_minmax(0,1fr)_auto_4.4rem_4.6rem] " +
+  "grid-cols-[1.1rem_minmax(0,1fr)_auto_3.9rem_3.6rem] max-[389px]:gap-x-1.5 min-[390px]:grid-cols-[1.5rem_minmax(0,1fr)_auto_4.4rem_4.6rem] " +
   "sm:grid-cols-[1.75rem_minmax(0,1fr)_minmax(5.5rem,auto)_5.25rem_5rem_4.25rem]";
 
 interface RowProps {
@@ -78,15 +78,19 @@ const Row = memo(
           {row.rank}
         </span>
 
-        <span role="cell" className="relative flex min-w-0 items-center gap-1.5">
-          <span className="min-w-0 truncate font-medium text-fg group-hover:underline group-hover:decoration-fg-3 group-hover:underline-offset-2">
+        <span role="cell" className="relative flex min-w-0 flex-col items-start sm:flex-row sm:items-center sm:gap-1.5">
+          <span className="min-w-0 max-w-full truncate font-medium text-fg group-hover:underline group-hover:decoration-fg-3 group-hover:underline-offset-2">
             {base}
             <span className="hidden text-fg-3 sm:inline">_USDT</span>
           </span>
           {isNew && (
-            <Badge tone="alert" className="shrink-0">
-              New
-            </Badge>
+            <>
+              {/* Phones: under the name, which needs the full width. */}
+              <span className="text-[9px] font-semibold uppercase leading-[9px] tracking-wide text-alert sm:hidden">New</span>
+              <Badge tone="alert" className="hidden shrink-0 sm:inline-flex">
+                New
+              </Badge>
+            </>
           )}
         </span>
 

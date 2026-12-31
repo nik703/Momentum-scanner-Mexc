@@ -107,7 +107,7 @@ export const OKX_INTERVALS: Record<BiasTimeframe, VenueInterval> = {
   "1w": native("1Wutc"),
 };
 
-/** Gate.io futures: 1m 5m 15m 30m 1h 4h 8h 1d 7d. No 3m / 12h, so those are folded. */
+/** Gate.io futures: 1m 5m 15m 30m 1h 4h 8h 1d 1w (its 7d starts on Thursday). No 3m / 12h, so those are folded. */
 export const GATE_INTERVALS: Record<BiasTimeframe, VenueInterval> = {
   "1m": native("1m"),
   "3m": folded("1m"),
@@ -118,7 +118,7 @@ export const GATE_INTERVALS: Record<BiasTimeframe, VenueInterval> = {
   "4h": native("4h"),
   "12h": folded("4h"),
   "1d": native("1d"),
-  "1w": native("7d"),
+  "1w": native("1w"),
 };
 
 /** Source candles to request for one timeframe: 60, or 180 when folding 3:1. */
@@ -170,7 +170,7 @@ export const tfLabel = (tf: ChartTf): string => tf.toUpperCase();
 /**
  * The only accepted query is a single allowlisted `tf` (1m 3m 5m 15m 30m 1h 4h 12h 1d 1w).
  * Returns the timeframe, "1m" for no query, or null for anything else (unknown keys, repeats,
- * values outside the allowlist). A bare "?" has an empty search and counts as no query.
+ * values outside the allowlist, and other spellings such as `?tf=%31m` as far as Next.js leaves them as they were). A bare "?" has an empty search and counts as no query.
  */
 export function parseTimeframeQuery(url: string): BiasTimeframe | null {
   let u: URL;
@@ -180,8 +180,6 @@ export function parseTimeframeQuery(url: string): BiasTimeframe | null {
     return null;
   }
   if (u.search.length === 0) return "1m";
-  const keys = [...u.searchParams.keys()];
-  if (keys.length !== 1 || keys[0] !== "tf") return null;
-  const v = u.searchParams.get("tf");
+  const v = u.search.startsWith("?tf=") ? u.search.slice(4) : null;
   return isBiasTimeframe(v) ? v : null;
 }

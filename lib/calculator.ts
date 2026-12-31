@@ -47,6 +47,9 @@ export function liveDeltaTurnover(
   return 0;
 }
 
+/** A whole candle went by without any prices (device asleep, or the boards paused): rolling would invent a flat one. */
+export const missedCandle = (st: Pick<SymbolState, "t">, now: number): boolean => st.t.length > 0 && now >= st.t[st.t.length - 1] + 2 * CANDLE_MS;
+
 /**
  * Rolls the candle buffer forward when wall-clock time has crossed into a new
  * Min5 bucket. The live delta is settled into the closing candle and the anchor
@@ -109,7 +112,8 @@ export function computeTf(st: SymbolState, tf: Timeframe): TfMetrics {
   let volChange: number | null = null;
   if (start - baseCount >= 0) {
     const baseline = (sumRange(st.a, start - baseCount, start) * n) / baseCount;
-    volChange = ((turnover - baseline) / Math.max(baseline, 1)) * 100;
+    // Next to no trading before (< $1): any percentage would be meaningless.
+    if (baseline >= 1) volChange = (turnover / baseline - 1) * 100;
   }
   return { move, turnover, volChange };
 }

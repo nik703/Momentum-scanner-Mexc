@@ -5,6 +5,7 @@ const compact = new Intl.NumberFormat("en-US", {
 
 export function fmtUsd(v: number): string {
   if (!Number.isFinite(v)) return "—";
+  if (v > 0 && v < 1) return "<$1";
   return `$${compact.format(v)}`;
 }
 
@@ -13,7 +14,7 @@ const priceFmtCache = new Map<number, Intl.NumberFormat>();
 export function fmtPrice(p: number): string {
   if (!Number.isFinite(p) || p <= 0) return "—";
   const mag = Math.floor(Math.log10(p));
-  const decimals = Math.min(8, Math.max(2, 4 - mag));
+  const decimals = Math.min(10, Math.max(2, 4 - mag));
   let f = priceFmtCache.get(decimals);
   if (!f) {
     f = new Intl.NumberFormat("en-US", {
@@ -27,8 +28,9 @@ export function fmtPrice(p: number): string {
 
 export function fmtPct(v: number | null, digits = 2): string {
   if (v === null || !Number.isFinite(v)) return "—";
-  const sign = v > 0 ? "+" : v < 0 ? "-" : "";
-  return `${sign}${Math.abs(v).toFixed(digits)}%`;
+  const abs = Math.abs(v) >= 1e4 ? compact.format(Math.abs(v)) : Math.abs(v).toFixed(digits);
+  const sign = Number(abs) === 0 ? "" : v > 0 ? "+" : "-";
+  return `${sign}${abs}%`;
 }
 
 export function fmtClock(ts: number | null): string {

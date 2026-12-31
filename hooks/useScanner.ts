@@ -9,6 +9,9 @@ import { ScannerStore, type WsTicker } from "@/lib/store";
 import type { BootstrapPayload, WsStatus } from "@/lib/types";
 
 const RECONCILE_MS = 60_000;
+/** While the server is still collecting candles for some contracts, ask again this soon, this many times. */
+const PARTIAL_MS = 5_000;
+const PARTIAL_TRIES = 6;
 /** On leaving focus mode, catch up with one immediate sync if the last one is older than this. */
 const RESUME_STALE_MS = 45_000;
 const FETCH_TIMEOUT_MS = 20_000;
@@ -37,8 +40,14 @@ async function fetchBootstrap(signal: AbortSignal): Promise<BootstrapPayload> {
     ctrl.abort();
   }, FETCH_TIMEOUT_MS);
   let res: Response;
+  let body: unknown;
   try {
     res = await fetch("/api/scanner", { cache: "no-store", signal: ctrl.signal });
+    // Inside the timeout too: an answer can stall half-way.
+    body = await res.json().catch((e: unknown) => {
+      if (ctrl.signal.aborted) throw e;
+      return null;
+    });
   } catch (e) {
     if (signal.aborted) throw e;
     throw new Error(timedOut ? "Bootstrap request timed out" : "Network unavailable");
@@ -46,7 +55,6 @@ async function fetchBootstrap(signal: AbortSignal): Promise<BootstrapPayload> {
     clearTimeout(timer);
     signal.removeEventListener("abort", onAbort);
   }
-  const body: unknown = await res.json().catch(() => null);
   if (!res.ok) {
     const detail =
       typeof body === "object" && body !== null && "error" in body && typeof body.error === "string"
@@ -115,6 +123,20 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean): S
       if (reconnect && hydrated && !focusedRef.current) void reconcile();
     });
 
+    let pending = 0;
+    let quick = 0;
+    let quickTimer: ReturnType<typeof setTimeout> | undefined;
+    function askAgain() {
+      clearTimeout(quickTimer);
+      if (!(pending > 0)) quick = 0;
+      else if (quick < PARTIAL_TRIES && !focusedRef.current && !disposed) {
+        quickTimer = setTimeout(() => {
+          quick++;
+          void reconcile();
+        }, PARTIAL_MS);
+      }
+    }
+
     async function reconcile() {
       if (focusedRef.current || disposed) return; // never fetch multi-coin data in focus mode
       inflight?.abort();
@@ -123,7 +145,10 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean): S
       try {
         const p = await fetchBootstrap(ctrl.signal);
         lastFetchAt.current = Date.now();
-        if (!disposed && !ctrl.signal.aborted) store.applyBootstrap(p);
+        if (disposed || ctrl.signal.aborted) return;
+        store.applyBootstrap(p);
+        pending = p.pending ?? 0;
+        askAgain();
       } catch {
         /* silent: live data keeps flowing; next tick retries */
       } finally {
@@ -134,10 +159,12 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean): S
     function startPolling() {
       if (poll || disposed || !hydrated) return;
       poll = setInterval(() => void reconcile(), RECONCILE_MS);
+      askAgain();
     }
     function stopPolling() {
       if (poll) clearInterval(poll);
       poll = null;
+      clearTimeout(quickTimer);
       if (!hydrated) return; // the first load carries on behind the drawer
       inflight?.abort(); // a sync started before focus must not land on the paused boards
       inflight = null;
@@ -151,6 +178,7 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean): S
         lastFetchAt.current = Date.now();
         if (disposed || ctrl.signal.aborted) return;
         store.applyBootstrap(p);
+        pending = p.pending ?? 0;
         hydrated = true;
         if (!focusedRef.current) startPolling();
       } catch (e) {
@@ -178,6 +206,9 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean): S
       const b = store.exportBoards();
       if (b) saveBoards(b);
     });
+    store.onGap(() => {
+      if (hydrated && !inflight) void reconcile();
+    });
     store.start();
     void hydrate();
     document.addEventListener("visibilitychange", onVisible);
@@ -187,6 +218,7 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean): S
       disposed = true;
       ctl.current = null;
       if (retry) clearTimeout(retry);
+      store.onGap(null);
       stopPolling();
       inflight?.abort();
       offLeave();

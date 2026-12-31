@@ -1,16 +1,13 @@
-import { EXCHANGES, LiqRollup, WINDOW_15M_MS, type LiqEvent, type LiqTotals } from "./liquidations.ts";
+import { EXCHANGES, LiqRollup, WINDOW_15M_MS, type LiqEvent, type LiqPoint, type LiqTotals } from "./liquidations.ts";
 import { SOURCE_BY_CODE, SOURCE_BY_ID, SOURCE_IDS, planFor, type SourceId } from "./liqSources.ts";
 import { ReconnectingSocket } from "./reconnectingSocket.ts";
+import { trueNow } from "./sanitize.ts";
+import { priceMultiplier } from "./symbol.ts";
 import { sourceStatusStore, type SourceStatus } from "./sourceStatus.ts";
 
 export { binanceStreams, binanceUrl, bybitTopic, loadOkxCtVals, okxInstIds } from "./liqSources.ts";
 
 const TAPE_MAX = 200;
-/**
- * Hard cap on the trailing-15m forced-liquidation list drawn by the chart overlay, so a flood can't
- * grow memory or per-frame work without bound. Totals come from per-source LiqRollups and stay exact.
- */
-export const MAX_LIQUIDATIONS = 500;
 /** Dedupe ids remembered (bounded). */
 const SEEN_MAX = 5_000;
 /**
@@ -18,6 +15,10 @@ const SEEN_MAX = 5_000;
  * still opens and then sends nothing. A long silence only adds an explanatory note.
  */
 const BN_SILENCE_MS = 120_000;
+/** A rejected subscription is retried once soon (venues also reject for passing errors), then rarely. */
+const REJECT_RETRY_MS = [5_000, 5 * 60_000] as const;
+/** Open this long without a rejection: the subscription stands. */
+const ACCEPTED_MS = 10_000;
 const FLUSH_MS = 250;
 const PRUNE_MS = 1_000;
 
@@ -32,8 +33,8 @@ export interface LiquidationSnapshot {
   tape: readonly LiqEvent[];
   /** Trailing-15-minute forced-liquidation totals of enabled sources. */
   window15m: LiqTotals;
-  /** Trailing-15-minute forced liquidations of enabled sources, oldest first (chart overlay). */
-  windowEvents: readonly LiqEvent[];
+  /** Forced liquidations of enabled sources since the drawer opened, summed per second or minute (chart, flow bias). */
+  history: readonly LiqPoint[];
   /** Trailing-15m USD of SHORT liquidations (forced buys, bullish squeeze pressure). */
   shortLiqUsd15m: number;
   /** Trailing-15m USD of LONG liquidations (forced sells, bearish cascade pressure). */
@@ -47,6 +48,8 @@ export interface LiquidationSnapshot {
 interface Conn {
   socket: ReconnectingSocket | null;
   retry: ReturnType<typeof setTimeout> | null;
+  /** Rejected subscriptions in a row. */
+  rejects: number;
   /** Bumped on every disconnect, so a late async plan for an old connection is discarded. */
   gen: number;
 }
@@ -64,7 +67,6 @@ export class LiquidationFeed {
   private eventListeners = new Set<(events: readonly LiqEvent[]) => void>();
   private enabled: Set<SourceId>;
   private conns = new Map<SourceId, Conn>();
-  private window: LiqEvent[] = []; // forced liquidations, trailing 15m, oldest first, capped
   private tape: LiqEvent[] = []; // forced liquidations, newest first, capped
   private rollups = new Map<SourceId, LiqRollup>();
   private sessions = new Map<SourceId, LiqTotals>();
@@ -78,10 +80,13 @@ export class LiquidationFeed {
   private running = false;
   private snap: LiquidationSnapshot;
 
-  constructor(
-    readonly base: string,
-    enabled: Iterable<SourceId> = SOURCE_IDS,
-  ) {
+  readonly base: string;
+  private readonly priceUnits: number;
+
+  /** `priceUnits`: the open MEXC contract's price multiplier, e.g. 1000 for 1000BONK_USDT. */
+  constructor(base: string, enabled: Iterable<SourceId> = SOURCE_IDS, priceUnits = 1) {
+    this.base = base;
+    this.priceUnits = priceUnits;
     this.enabled = new Set(enabled);
     this.snap = this.build();
   }
@@ -151,13 +156,13 @@ export class LiquidationFeed {
   bufferSizes() {
     let buckets = 0;
     for (const r of this.rollups.values()) buckets += r.size;
-    return { window: this.window.length, tape: this.tape.length, seen: this.seen.size, buckets };
+    return { tape: this.tape.length, seen: this.seen.size, buckets };
   }
 
   /* ---------------------------------------------------------------- */
 
   private connect(id: SourceId) {
-    const conn: Conn = { socket: null, retry: null, gen: (this.conns.get(id)?.gen ?? 0) + 1 };
+    const conn: Conn = { socket: null, retry: null, rejects: 0, gen: (this.conns.get(id)?.gen ?? 0) + 1 };
     this.conns.set(id, conn);
     this.setStatus(id, "connecting");
     this.openPlan(id, conn, 0);
@@ -176,6 +181,7 @@ export class LiquidationFeed {
           return;
         }
         const plan = r.plan;
+        if (attempt > 0) this.setNote(id, undefined);
         conn.socket = new ReconnectingSocket({
           urls: plan.urls,
           heartbeat: plan.heartbeat,
@@ -183,6 +189,13 @@ export class LiquidationFeed {
           binary: plan.binary,
           onOpen: (send) => {
             for (const f of plan.subscribe) send(f);
+            if (conn.rejects === 0) return;
+            if (conn.retry) clearTimeout(conn.retry);
+            conn.retry = setTimeout(() => {
+              if (!alive() || !conn.socket) return;
+              conn.rejects = 0;
+              this.setNote(id, undefined);
+            }, ACCEPTED_MS);
           },
           onMessage: (d, send) => {
             if (!alive()) return;
@@ -193,19 +206,20 @@ export class LiquidationFeed {
             if (plan.control?.(d, send)) return;
             const note = plan.rejectNote?.(d);
             if (note) {
-              // The venue rejected the subscription (coin not listed): stop streaming from it, but keep
-              // the source enabled so a later coin or toggle reconnects normally.
-              this.setNote(id, note);
               const sock = conn.socket;
               conn.socket = null;
               sock?.close();
-              this.setStatus(id, "closed");
+              const again = conn.rejects++ > 0;
+              if (again) this.setNote(id, note);
+              this.setStatus(id, again ? "closed" : "reconnecting");
+              if (conn.retry) clearTimeout(conn.retry);
+              conn.retry = setTimeout(() => this.openPlan(id, conn, 0), REJECT_RETRY_MS[again ? 1 : 0]);
               return;
             }
             this.add(plan.parse(d));
           },
           onStatus: (s) => {
-            if (!alive()) return;
+            if (!alive() || !conn.socket) return; // rejected: its status is set above
             if (id === "binance") this.bnOpenedAt = s === "open" ? Date.now() : null;
             this.setStatus(id, s);
           },
@@ -266,12 +280,18 @@ export class LiquidationFeed {
 
   private add(events: LiqEvent[]) {
     if (!events.length) return;
-    const cutoff = Date.now() - WINDOW_15M_MS;
     const fresh: LiqEvent[] = [];
-    for (const e of events) {
-      const src = SOURCE_BY_CODE[e.exchange];
-      if (!src || !this.enabled.has(src.id) || this.seen.has(e.id)) continue;
-      this.seen.add(e.id);
+    const inFrame = new Map<string, number>();
+    for (const raw of events) {
+      const src = SOURCE_BY_CODE[raw.exchange];
+      if (!src || !this.enabled.has(src.id)) continue;
+      // Identical rows in one frame are separate liquidations; the same row in a later frame is a repeat.
+      const nth = (inFrame.get(raw.id) ?? 0) + 1;
+      inFrame.set(raw.id, nth);
+      const id = nth > 1 ? `${raw.id}#${nth}` : raw.id;
+      if (this.seen.has(id)) continue;
+      this.seen.add(id);
+      const e: LiqEvent = { ...raw, id, price: (raw.price / priceMultiplier(raw.instrument)) * this.priceUnits };
       fresh.push(e);
       const sess = this.sessions.get(src.id) ?? { longUsd: 0, shortUsd: 0, count: 0 };
       sess.count++;
@@ -280,15 +300,11 @@ export class LiquidationFeed {
       this.sessions.set(src.id, sess);
       this.tape.unshift(e);
       if (this.tape.length > TAPE_MAX) this.tape.pop();
-      if (e.ts >= cutoff) {
-        insertByTs(this.window, e);
-        if (this.window.length > MAX_LIQUIDATIONS) this.window.shift(); // keep the newest; bounds insert cost too
-        let r = this.rollups.get(src.id);
-        if (!r) this.rollups.set(src.id, (r = new LiqRollup()));
-        r.add(e);
-      }
+      let r = this.rollups.get(src.id);
+      if (!r) this.rollups.set(src.id, (r = new LiqRollup()));
+      r.add(e);
     }
-    if (this.seen.size > SEEN_MAX) this.seen = new Set([...this.tape, ...this.window].map((e) => e.id));
+    if (this.seen.size > SEEN_MAX) this.seen = new Set([...this.seen].slice(-SEEN_MAX / 2));
     if (fresh.length === 0) return;
     this.dirty = true;
     for (const fn of this.eventListeners) {
@@ -300,19 +316,16 @@ export class LiquidationFeed {
     }
   }
 
-  /** Drops events older than 15 minutes. Returns whether anything was removed. */
+  /** Takes events older than 15 minutes out of the rolling totals. Returns whether there were any. */
   private prune(): boolean {
-    const cutoff = Date.now() - WINDOW_15M_MS;
-    let i = 0;
-    while (i < this.window.length && this.window[i].ts < cutoff) i++;
-    if (i > 0) this.window.splice(0, i);
+    const cutoff = trueNow() - WINDOW_15M_MS;
     let rolled = false;
     for (const r of this.rollups.values()) if (r.prune(cutoff)) rolled = true;
-    return i > 0 || rolled;
+    return rolled;
   }
 
   private build(): LiquidationSnapshot {
-    const cutoff = Date.now() - WINDOW_15M_MS;
+    const cutoff = trueNow() - WINDOW_15M_MS;
     const on = (e: LiqEvent) => {
       const src = SOURCE_BY_CODE[e.exchange];
       return !!src && this.enabled.has(src.id);
@@ -321,6 +334,7 @@ export class LiquidationFeed {
     let shortUsd = 0;
     let count = 0;
     let pv = 0;
+    const history: LiqPoint[] = [];
     const session: LiqTotals = { longUsd: 0, shortUsd: 0, count: 0 };
     for (const id of this.enabled) {
       const r = this.rollups.get(id);
@@ -330,6 +344,7 @@ export class LiquidationFeed {
         shortUsd += t.shortUsd;
         count += t.count;
         pv += t.vwap * (t.longUsd + t.shortUsd);
+        history.push(...r.points(id));
       }
       const s = this.sessions.get(id);
       if (s) {
@@ -347,7 +362,7 @@ export class LiquidationFeed {
       notes: this.notes,
       tape,
       window15m: { longUsd, shortUsd, count },
-      windowEvents: this.window.filter(on),
+      history,
       shortLiqUsd15m: shortUsd,
       longLiqUsd15m: longUsd,
       liqVwap15m: usd > 0 ? pv / usd : 0,
@@ -361,14 +376,6 @@ export class LiquidationFeed {
     this.snap = this.build();
     for (const l of this.listeners) l();
   }
-}
-
-/** Inserts into an ascending-by-ts array. Feeds are nearly in order, so this is O(1) amortized (no full re-sort). */
-function insertByTs(arr: LiqEvent[], e: LiqEvent): void {
-  let i = arr.length;
-  while (i > 0 && arr[i - 1].ts > e.ts) i--;
-  if (i === arr.length) arr.push(e);
-  else arr.splice(i, 0, e);
 }
 
 export { EXCHANGES };

@@ -10,6 +10,7 @@ import { usePriceAlertWatch } from "@/hooks/usePriceAlerts";
 import { usePersistentState } from "@/hooks/usePersistentState";
 import { isAudioUnlocked, onAudioState, playLeaderboardPing, unlockAudio } from "@/lib/audio";
 import { loadCoin, onLeave, saveCoin } from "@/lib/resume";
+import { symbolMatcher } from "@/lib/symbol";
 import { TIMEFRAMES, type ScannerRow, type Timeframe } from "@/lib/types";
 import { ContractDrawer } from "./ContractDrawer";
 import { LeaderboardTable, type BoardRow } from "./LeaderboardTable";
@@ -27,16 +28,15 @@ import { Badge, cx } from "./ui/primitives";
 const ON_OFF = ["0", "1"] as const;
 /** A contract hidden for a volume % between this and 0 may flicker back: it doesn't alert again. */
 const VOL_HOLD_PCT = -10;
+/** The same for one just under the 24h volume limit, and for one so close to 0% that it keeps changing boards. */
+const MIN_VOL_HOLD = 0.9;
+const ZERO_HOLD_PCT = 0.05;
 const THEMES = ["dark", "light"] as const satisfies readonly Theme[];
 // One-time: carry an explicit old "Ping: OFF" over to a muted volume. Runs at module load, before
 // any component reads the persisted volume.
 if (typeof window !== "undefined") {
   migrateLegacyAudio();
   migrateLegacyLeaderboardLimit();
-}
-
-function normalize(q: string): string {
-  return q.toUpperCase().replace(/[^A-Z0-9]/g, "");
 }
 
 function focusVisibleSearch(): void {
@@ -114,6 +114,9 @@ export function Scanner() {
     }
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
+  useEffect(() => {
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "light" ? "#F4F6F8" : "#090B0E");
+  }, [theme]);
   const toggleTheme = useCallback(() => setTheme(theme === "dark" ? "light" : "dark"), [theme, setTheme]);
 
   // Browsers only start audio after a user gesture. If the volume is above 0, unlock audio on the first
@@ -121,11 +124,10 @@ export function Scanner() {
   useEffect(() => {
     if (volume <= 0 || audioReady) return;
     const unlock = () => void unlockAudio();
-    window.addEventListener("pointerdown", unlock);
-    window.addEventListener("keydown", unlock);
+    const gestures = ["pointerdown", "pointerup", "click", "keydown"]; // a touch only counts once it lifts
+    for (const g of gestures) window.addEventListener(g, unlock);
     return () => {
-      window.removeEventListener("pointerdown", unlock);
-      window.removeEventListener("keydown", unlock);
+      for (const g of gestures) window.removeEventListener(g, unlock);
     };
   }, [volume, audioReady]);
 
@@ -173,8 +175,12 @@ export function Scanner() {
     const losers: BoardRow[] = [];
     const hold = new Set<string>();
     for (const r of board.rows) {
-      if (r.amount24 < min) continue;
       const m = r.tf[board.tf];
+      if (m.move !== null && Math.abs(m.move) < ZERO_HOLD_PCT) hold.add(r.symbol);
+      if (r.amount24 < min) {
+        if (r.amount24 >= min * MIN_VOL_HOLD) hold.add(r.symbol);
+        continue;
+      }
       if (m.move === null) continue;
       if (board.formOnly && !m.formation) {
         if (m.formationLeft) hold.add(r.symbol); // may step back inside: not a new entry
@@ -201,7 +207,7 @@ export function Scanner() {
     losers.sort((a, b) => a.move - b.move);
     gainers.forEach((r, i) => (r.rank = i + 1));
     losers.forEach((r, i) => (r.rank = i + 1));
-    return { gainers, losers, hold, gSyms: gainers.map((r) => r.symbol), lSyms: losers.map((r) => r.symbol) };
+    return { gainers, losers, hold, tracked: new Set(board.rows.map((r) => r.symbol)), gSyms: gainers.map((r) => r.symbol), lSyms: losers.map((r) => r.symbol) };
   }, [board.rows, board.tf, board.minVol, board.posVol, board.formOnly]);
 
   const alerts = useLeaderboardAlerts({
@@ -210,6 +216,9 @@ export function Scanner() {
     timeframe: board.tf,
     volumeFilter: `${board.minVol}|${board.posVol}|${board.formOnly ? (board.scanned ? "form" : "form-wait") : ""}`,
     hold: ranked.hold,
+    loaded: board.syncedAt !== null && (!board.formOnly || board.scanned),
+    tracked: ranked.tracked,
+    late: snap.late,
     live: snap.status === "CONNECTED",
     volume,
     isDrawerOpen: Boolean(inspect),
@@ -219,13 +228,13 @@ export function Scanner() {
 
   // Search and row count only change what is shown. Ranks stay the same.
   const view = useMemo(() => {
-    const q = normalize(board.query);
+    const matches = symbolMatcher(board.query);
     const n = board.limit; // 20..50, applied to both boards
     const pick = (rows: BoardRow[]) => {
       const out: BoardRow[] = [];
       for (const r of rows) {
         if (out.length >= n) break;
-        if (q && !normalize(r.symbol).includes(q)) continue;
+        if (!matches(r.symbol)) continue;
         out.push(r);
       }
       return out;

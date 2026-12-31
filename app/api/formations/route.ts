@@ -12,20 +12,21 @@ const MEMO_MS = 120_000;
 const STALE_OK_MS = 15 * 60_000;
 /** After a failed scan, wait before asking the exchanges again. */
 const FAIL_COOLDOWN_MS = 30_000;
-/** A scan that lacks many contracts (just after a cold start) is repeated sooner. */
+/** A scan that lacks contracts (just after a cold start) or used another exchange is repeated sooner. */
 const PARTIAL_MEMO_MS = 20_000;
-const FULL_SCAN = 120;
 let memo: FormationsPayload | null = null;
+let partial = false;
 let inflight: Promise<FormationsPayload> | null = null;
 let failedAt = 0;
 const limiter = new RateLimiter(30, 1);
 
 function getPayload(): Promise<FormationsPayload> {
-  if (memo && Date.now() - memo.generatedAt < (memo.scanned < FULL_SCAN ? PARTIAL_MEMO_MS : MEMO_MS)) return Promise.resolve(memo);
+  if (memo && Date.now() - memo.generatedAt < (partial ? PARTIAL_MEMO_MS : MEMO_MS)) return Promise.resolve(memo);
   if (!inflight && Date.now() - failedAt < FAIL_COOLDOWN_MS) return Promise.reject(new Error("cooling down after a failed scan"));
   inflight ??= buildFormations()
     .then((b) => {
       after(b.background);
+      partial = b.partial;
       return (memo = b.payload);
     })
     .catch((e: unknown) => {
@@ -45,7 +46,7 @@ export async function GET(req: Request) {
   if (wait > 0) return tooMany(wait);
   try {
     const p = await getPayload();
-    const cache = p.scanned < FULL_SCAN ? "public, s-maxage=15" : "public, s-maxage=60, stale-while-revalidate=180";
+    const cache = partial ? "public, s-maxage=15" : "public, s-maxage=60, stale-while-revalidate=180";
     return Response.json(p, { headers: { "Cache-Control": cache } });
   } catch (e) {
     console.warn(`[api/formations] ${e instanceof Error ? e.message : String(e)}`);

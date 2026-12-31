@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { evaluateTop10Entries, seedKnownTop15 } from "./alerts.ts";
+import { evaluateTop10Entries, GONE_HOLD_MS, LeaderboardAlertEngine, seedKnownTop15, type AlertTick } from "./alerts.ts";
 
 const list = (n: number) => Array.from({ length: n }, (_, i) => `S${i + 1}`); // S1 = rank 1
 const moveTo = (arr: string[], sym: string, rank: number) => {
@@ -67,4 +67,33 @@ test("a held symbol flickering through a filter alerts once; a released one re-a
   assert.deepEqual(evaluateTop10Entries(known, ["A", "B"]), []);
   evaluateTop10Entries(known, ["A"], new Set());
   assert.deepEqual(evaluateTop10Entries(known, ["A", "B"]), ["B"]);
+});
+
+const tick = (o: Partial<AlertTick>): AlertTick => ({ gainers: [], losers: [], contextKey: "c", loaded: true, live: true, muted: false, ...o });
+
+test("the first coin on two empty boards alerts; boards without data yet don't count as empty", () => {
+  const e = new LeaderboardAlertEngine();
+  assert.equal(e.tick(tick({ loaded: false })).reseeded, false);
+  assert.equal(e.tick(tick({})).reseeded, true);
+  assert.deepEqual(e.tick(tick({ gainers: ["A"] })), { gainers: ["A"], losers: [], audible: true, reseeded: false });
+});
+
+test("a coin that drops out of the data for a few minutes isn't a new entry when it returns", () => {
+  const e = new LeaderboardAlertEngine();
+  const both = new Set(["A", "B"]);
+  e.tick(tick({ gainers: ["A", "B"], tracked: both, now: 0 }));
+  for (const now of [1_000, GONE_HOLD_MS / 2]) e.tick(tick({ gainers: ["A"], tracked: new Set(["A"]), now }));
+  assert.equal(e.tick(tick({ gainers: ["A", "B"], tracked: both, now: GONE_HOLD_MS / 2 + 1 })).audible, false);
+  for (const now of [GONE_HOLD_MS, 2 * GONE_HOLD_MS]) e.tick(tick({ gainers: ["A"], tracked: new Set(["A"]), now }));
+  assert.deepEqual(e.tick(tick({ gainers: ["A", "B"], tracked: both, now: 2 * GONE_HOLD_MS + 1 })).gainers, ["B"]);
+  // Filtered out while still tracked: a real exit.
+  e.tick(tick({ gainers: ["A"], tracked: both, now: 3 * GONE_HOLD_MS }));
+  assert.deepEqual(e.tick(tick({ gainers: ["A", "B"], tracked: both, now: 3 * GONE_HOLD_MS + 1 })).gainers, ["B"]);
+});
+
+test("contracts whose data came late are ranked silently", () => {
+  const e = new LeaderboardAlertEngine();
+  e.tick(tick({ gainers: ["A"] }));
+  assert.deepEqual(e.tick(tick({ gainers: ["L", "N", "A"], late: new Set(["L"]) })).gainers, ["N"]);
+  assert.deepEqual(e.tick(tick({ gainers: ["L", "N", "A"] })).gainers, []);
 });

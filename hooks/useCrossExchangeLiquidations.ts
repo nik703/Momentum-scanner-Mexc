@@ -5,7 +5,7 @@ import { playLongLiqPing, playShortLiqPing } from "@/lib/audio";
 import { LiquidationFeed, type LiquidationSnapshot } from "@/lib/liquidationFeed";
 import { selectLivePings } from "@/lib/liquidations";
 import type { SourceId } from "@/lib/liqSources";
-import { baseAsset } from "@/lib/symbol";
+import { baseAsset, priceMultiplier } from "@/lib/symbol";
 
 interface Options {
   /** Start streaming only once the contract is confirmed, so an unknown symbol never opens sockets. */
@@ -38,7 +38,7 @@ export function useCrossExchangeLiquidations(
   { enabled, sources, volume, drawerOpenedAtRef }: Options,
 ): LiquidationSnapshot {
   const base = baseAsset(baseCoin ? `${baseCoin}_USDT` : symbol);
-  const feed = useMemo(() => new LiquidationFeed(base), [base]);
+  const feed = useMemo(() => new LiquidationFeed(base, undefined, priceMultiplier(symbol)), [base, symbol]);
   const volumeRef = useRef(volume);
 
   // Declared BEFORE the start effect, so it runs first: the feed only ever connects enabled sources.

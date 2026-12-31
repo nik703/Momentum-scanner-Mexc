@@ -2,6 +2,7 @@ import {
   applyPriceTick,
   fromContractKline,
   mergeMin1,
+  reanchor,
   MIN1_KEEP,
   MIN1_MS,
   parseDealPush,
@@ -18,7 +19,7 @@ import {
 } from "./candles.ts";
 import { mexcSocket, type MexcMessage } from "./mexcSocket.ts";
 import type { SocketStatus } from "./reconnectingSocket.ts";
-import { MAX_PRICE, normalizeTimestampMs, saneTs } from "./sanitize.ts";
+import { MAX_PRICE, normalizeTimestampMs, saneTs, trueNow } from "./sanitize.ts";
 import { fetchContractInBrowser } from "./clientContractFallback.ts";
 import { VENUE_ORDER, type VenueId } from "./contractHistory.ts";
 import { baseAsset } from "./symbol.ts";
@@ -148,6 +149,8 @@ export interface LiveView {
    * buffer's newest candle closes at it, so header, price line and candle tips always agree.
    */
   price: number | null;
+  /** Exchange time of `price` (0 while only a seeded price is known). */
+  priceAt: number;
   /** Bumped on every applied tick. */
   seq: number;
 }
@@ -185,6 +188,8 @@ export class ContractFeed {
   private abort: AbortController | null = null;
   private flushTimer: ReturnType<typeof setInterval> | null = null;
   private secTimer: ReturnType<typeof setTimeout> | null = null;
+  private again: ReturnType<typeof setTimeout> | null = null;
+  private failures = 0;
   private min1: Candle[] = [];
   private sec10 = new TradeCandleBuilder(SEC10_MS, SEC10_KEEP, null);
   private sec1 = new TradeCandleBuilder(SEC1_MS, SEC1_KEEP, null);
@@ -218,7 +223,7 @@ export class ContractFeed {
   /** Bias-timeframe series (3m … 1w) kept live in the same synchronous tick as the 1M/10S/1S buffers. */
   private sinks = new Set<{ series: Candle[]; intervalMs: number; keep: number }>();
   /** Exchange clock minus local clock (ms): 10S/1S padding runs on exchange time. */
-  private clockOffset = 0;
+  private clockOffset = trueNow() - Date.now();
   private clockSamples: number[] = [];
 
   readonly symbol: string;
@@ -271,6 +276,7 @@ export class ContractFeed {
     sec10: this.sec10.series,
     sec1: this.sec1.series,
     price: this.px?.price ?? this.ticker?.lastPrice ?? this.min1[this.min1.length - 1]?.c ?? null,
+    priceAt: this.px?.ts ?? 0,
     seq: this.tickSeq,
   });
 
@@ -371,7 +377,8 @@ export class ContractFeed {
     this.abort = null;
     if (this.flushTimer) clearInterval(this.flushTimer);
     if (this.secTimer) clearTimeout(this.secTimer);
-    this.flushTimer = this.secTimer = null;
+    if (this.again) clearTimeout(this.again);
+    this.flushTimer = this.secTimer = this.again = null;
   }
 
   private emit() {
@@ -385,10 +392,12 @@ export class ContractFeed {
    * that may exist.
    *
    * `refill`: the drawer is already showing this coin, and only the gap of a dropped connection is
-   * wanted. A failure then changes nothing on screen (the next reconnect tries again).
+   * wanted, or the history that couldn't be had at first. A failure then changes nothing on screen.
    */
   private async hydrate(refill = false): Promise<void> {
     this.abort?.abort();
+    if (this.again) clearTimeout(this.again);
+    this.again = null;
     const ctrl = new AbortController();
     this.abort = ctrl;
     const timeout = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
@@ -435,8 +444,9 @@ export class ContractFeed {
       this.accept(fb.detail);
       return;
     }
-    // Tier 3: live MEXC WebSocket only.
+    // Tier 3: live MEXC WebSocket only, while the history is asked for again now and then.
     if (!refill) this.goLive();
+    this.again = setTimeout(() => void this.hydrate(true), Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** this.failures++));
   }
 
   /** MEXC's own price for this contract: the live one, else the main page's. Null when neither is known. */
@@ -471,6 +481,7 @@ export class ContractFeed {
   private accept(detail: ContractDetail) {
     const source = detail.source ?? "MEXC";
     const gap = this.gap;
+    this.failures = 0;
     if (this.wasOpen) this.gap = null; // still disconnected: the reopen fetches again
     // Another venue's history only fills the gap: what MEXC streamed around it stays, and so does the
     // source on display when that is MEXC.
@@ -527,7 +538,7 @@ export class ContractFeed {
       ticker: t ?? EMPTY_TICKER,
       klines: [],
       trades: [],
-      generatedAt: Date.now(),
+      generatedAt: trueNow(),
     };
     this.rebucket(this.cs);
     this.snap = {
@@ -627,6 +638,9 @@ export class ContractFeed {
   }
 
   private applyDetail(detail: ContractDetail, gap: Gap | null = null) {
+    // No frame has told the exchange's time yet: the server's is closer than a device clock that may be off.
+    const off = detail.generatedAt - Date.now();
+    if (!this.clockSamples.length && Math.abs(off - this.clockOffset) > 30_000) this.clockOffset = off;
     const venue = (detail.source ?? "MEXC") !== "MEXC";
     // REST is the base. Live Min1 candles newer than it are merged back on top: any for a later
     // minute (push.kline or built from live trades), and a push.kline for the same last minute.
@@ -634,7 +648,14 @@ export class ContractFeed {
     let base = detail.klines.map(fromContractKline);
     const lastBase = base[base.length - 1]?.t ?? 0;
     if (gap) base = this.fillMinutes(base, gap, venue);
-    else for (const c of live) if (c.t > lastBase || (c.t === lastBase && this.liveMinutes.has(c.t))) mergeMin1(base, c);
+    else {
+      const forming = base[base.length - 1];
+      for (const c of live) {
+        if (c.t > lastBase) mergeMin1(base, c);
+        // Opened mid-minute, at the first trade seen: MEXC's own open stands.
+        else if (c.t === lastBase && this.liveMinutes.has(c.t)) mergeMin1(base, venue ? c : { ...reanchor(c, forming.o), h: Math.max(c.h, forming.h), l: Math.min(c.l, forming.l) });
+      }
+    }
     this.min1 = base;
 
     // REST trade history + any live trades received before hydration -> one deduplicated log,
@@ -915,7 +936,7 @@ export class ContractFeed {
 
   private flush() {
     if (!this.dirty) return;
-    this.compacted.prune(Date.now());
+    this.compacted.prune(this.serverNow());
     this.dirty = false;
     this.snap = {
       ...this.snap,
@@ -942,10 +963,9 @@ function inContracts(d: ContractDetail, cs: number): ContractDetail {
   };
 }
 
-/** A candle moved to a new open `o`. Its old open doesn't count as a high or low it traded at. */
-function reanchor(c: Candle, o: number): Candle {
-  return { ...c, o, h: Math.max(o, c.c, c.h > c.o ? c.h : 0), l: Math.min(o, c.c, c.l < c.o ? c.l : Infinity) };
-}
+/** History that couldn't be loaded is asked for again after this long, then twice as long, up to the maximum. */
+const RETRY_MS = 10_000;
+const RETRY_MAX_MS = 120_000;
 
 const EMPTY_TICKER: ContractTicker = {
   lastPrice: 0,

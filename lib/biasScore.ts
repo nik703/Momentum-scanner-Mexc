@@ -11,8 +11,8 @@ import type { Candle } from "./types.ts";
  *   netScore   (-50..+50)  sum of the three, plus a priority-ordered regime label
  *
  * Where the taker flow comes from (`timeframe`, default "1m"):
- *   1m        real trades weighted by open-interest intent, with minutes before the first known
- *             trade estimated from the Min1 candles
+ *   1m        real trades weighted by open-interest intent, with minutes the known trades
+ *             don't cover estimated from the Min1 candles
  *   10s, 1s   real trades weighted by open-interest intent
  *   3m … 1w   intrabar close-location delta ((c - o) / range × turnover)
  *
@@ -143,7 +143,7 @@ function cvdComponent(candles: readonly Candle[], deals: readonly BiasDeal[], no
   let weightedNetUsd = 0;
   let dealsTotalUsd = 0;
   let dealsUsed = 0;
-  let earliestDealTs = Number.POSITIVE_INFINITY;
+  const knownUsd = new Map<number, number>(); // trades per minute
   for (const d of deals) {
     if (!(d.timestampMs >= start) || !(d.timestampMs <= now)) continue;
     const notional = d.price * d.vol * contractSize;
@@ -151,16 +151,21 @@ function cvdComponent(candles: readonly Candle[], deals: readonly BiasDeal[], no
     weightedNetUsd += (d.side === 1 ? 1 : -1) * notional * intentWeight(d.openFlag);
     dealsTotalUsd += notional;
     dealsUsed++;
-    if (d.timestampMs < earliestDealTs) earliestDealTs = d.timestampMs;
+    const minute = Math.floor(d.timestampMs / MIN1_MS) * MIN1_MS;
+    knownUsd.set(minute, (knownUsd.get(minute) ?? 0) + notional);
   }
 
-  // Cold start: REST trades may only cover the last 1–3 minutes, so the trailing-15m minutes that
-  // ended before the first known trade are estimated from intrabar close-location delta.
+  // The trades of a minute can be missing: REST only returns the newest ones after a cold start or a
+  // dropped connection. Closed minutes with less than half of their turnover in known trades get the
+  // rest estimated from the candle's close-location delta.
   let backfilledCandles = 0;
   let total15mUsd = dealsTotalUsd;
   for (const c of candles) {
-    if (c.t < start || c.t + MIN1_MS > earliestDealTs || c.t > now) continue;
-    const a = Math.max(0, fin(c.a));
+    if (c.t < start || c.t > now || (dealsUsed > 0 && c.t + MIN1_MS > now)) continue;
+    const turnover = Math.max(0, fin(c.a));
+    const known = knownUsd.get(c.t) ?? 0;
+    if (known > 0 && known >= turnover / 2) continue;
+    const a = turnover - known;
     const range = c.h - c.l;
     weightedNetUsd += range > 1e-12 ? ((c.c - c.o) / range) * a : 0;
     total15mUsd += a;

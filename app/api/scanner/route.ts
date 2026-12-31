@@ -24,6 +24,10 @@ let memo: { at: number; payload: BootstrapPayload } | null = null;
 let stats = "";
 let inflight: Promise<BootstrapPayload> | null = null;
 const MEMO_MS = 10_000;
+/** Contracts still without candles (after a quiet spell or a deploy): they arrive within seconds, so don't hold on to this answer. */
+const PARTIAL_MEMO_MS = 2_000;
+const PARTIAL_CACHE_HEADER = "public, s-maxage=2";
+const isPartial = (p: BootstrapPayload) => (p.pending ?? 0) > 0;
 /** Per client: 30 in a burst, then 1/s (the app itself polls once a minute). */
 const limiter = new RateLimiter(30, 1);
 
@@ -51,7 +55,7 @@ async function buildWithFallback(): Promise<BootstrapPayload> {
 }
 
 async function getPayload(): Promise<BootstrapPayload> {
-  if (memo && Date.now() - memo.at < MEMO_MS) return memo.payload;
+  if (memo && Date.now() - memo.at < (isPartial(memo.payload) ? PARTIAL_MEMO_MS : MEMO_MS)) return memo.payload;
   if (!inflight) {
     inflight = buildWithFallback()
       .then((payload) => {
@@ -72,7 +76,7 @@ export async function GET(req: Request) {
   try {
     const payload = await getPayload();
     return Response.json(payload, {
-      headers: { "Cache-Control": CACHE_HEADER, "X-Bootstrap-Source": payload.source ?? "MEXC", "X-Bootstrap-Stats": stats },
+      headers: { "Cache-Control": isPartial(payload) ? PARTIAL_CACHE_HEADER : CACHE_HEADER, "X-Bootstrap-Source": payload.source ?? "MEXC", "X-Bootstrap-Stats": stats },
     });
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);

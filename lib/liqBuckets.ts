@@ -1,5 +1,5 @@
 import { bucketAt } from "./candles.ts";
-import type { LiqEvent } from "./liquidations.ts";
+import type { LiqPoint } from "./liquidations.ts";
 
 /** Candle width per chart timeframe (ms). */
 export const TF_BUCKET_MS = { "1M": 60_000, "10S": 10_000, "1S": 1_000 } as const;
@@ -10,22 +10,11 @@ export interface LiqBucket {
 }
 
 /**
- * The rolling 15m window plus the session tape, each event once: recent events are in both, and
- * whoever sums the list (chart buckets, flow bias) must not count them twice.
- */
-export function mergeLiqEvents(windowEvents: readonly LiqEvent[], tape: readonly LiqEvent[]): LiqEvent[] {
-  const byId = new Map<string, LiqEvent>();
-  for (const e of windowEvents) byId.set(e.id, e);
-  for (const e of tape) if (!byId.has(e.id)) byId.set(e.id, e);
-  return [...byId.values()];
-}
-
-/**
  * Sums liquidation USD per candle bucket, on the same grid as the candles themselves (bucketAt):
  * `phase` is the candles' gridPhase, non-zero for weekly candles, which open on Monday. Events are
  * deduplicated by id, and non-finite or non-positive sizes are ignored.
  */
-export function bucketLiquidations(events: Iterable<LiqEvent>, bucketMs: number, phase = 0): Map<number, LiqBucket> {
+export function bucketLiquidations(events: Iterable<LiqPoint>, bucketMs: number, phase = 0): Map<number, LiqBucket> {
   const out = new Map<number, LiqBucket>();
   const seen = new Set<string>();
   for (const e of events) {

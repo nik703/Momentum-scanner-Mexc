@@ -21,6 +21,8 @@ const pool = new SeriesPool<ContractKline[]>({
 
 export interface FormationsBuild {
   payload: FormationsPayload;
+  /** Contracts are missing that a later scan should have. */
+  partial: boolean;
   /** Refresh still running: keep the function alive for it. */
   background: Promise<unknown>;
 }
@@ -30,21 +32,25 @@ export async function buildFormations(): Promise<FormationsBuild> {
   let source: BootstrapSource = "MEXC";
   let series: Array<{ symbol: string; klines: ContractKline[]; tol: number }>;
   let background: Promise<unknown> = Promise.resolve();
+  let partial = true;
   const signal = AbortSignal.timeout(REFRESH_BUDGET_MS);
   const top = await topTickers().catch(() => null);
   if (top?.length) {
     const symbols = top.map((t) => t.symbol);
     const price = new Map(top.map((t) => [t.symbol, t.lastPrice]));
     const jobs: Promise<unknown>[] = [pool.refresh(symbols, signal)];
-    if (pool.missing().length) {
+    if (pool.pending().length) {
       jobs.push(
         fillFromVenues(() => pool.missing(), (s) => price.get(s) ?? null, 15, SCAN_CANDLES, signal, (row, bars, via) =>
           pool.standIn(row.symbol, bars.map(([timestamp, open, close, amount, high, low]) => ({ timestamp, open, high, low, close, vol: 0, amount })), via),
         ),
       );
     }
-    background = Promise.all(jobs);
+    background = Promise.all(jobs).then(() => {
+      if (!signal.aborted) pool.giveUp();
+    });
     await pool.complete(WAIT_MS, background);
+    partial = pool.pending().length > 0;
     series = symbols.flatMap((symbol) => {
       const e = pool.get(symbol);
       return e ? [{ symbol, klines: e.value, tol: e.via === "MEXC" ? 0 : FOREIGN_TOL }] : [];
@@ -62,5 +68,5 @@ export async function buildFormations(): Promise<FormationsBuild> {
     const f = scanFormations(klines, now, tol);
     if (Object.keys(f).length) symbols[symbol] = f;
   }
-  return { payload: { generatedAt: now, source, scanned: series.length, symbols }, background };
+  return { payload: { generatedAt: now, source, scanned: series.length, symbols }, partial, background };
 }

@@ -10,6 +10,8 @@ const FRESH_MS = 60_000;
 const STALE_OK_MS = 10 * 60_000;
 /** A symbol missing from the list triggers at most one early refresh per this interval (new listings). */
 const MISS_REFRESH_MS = 15_000;
+/** After a failure, don't ask again for this long: while MEXC hangs, every request would wait for the timeout. */
+const FAIL_COOLDOWN_MS = 15_000;
 
 interface UniverseCache {
   at: number;
@@ -18,13 +20,19 @@ interface UniverseCache {
 }
 let cache: UniverseCache | null = null;
 let inflight: Promise<UniverseCache> | null = null;
+let failedAt = 0;
 
 function refresh(): Promise<UniverseCache> {
+  if (!inflight && Date.now() - failedAt < FAIL_COOLDOWN_MS) return Promise.reject(new Error("MEXC contract list unavailable"));
   inflight ??= fetchUniverse()
     .then((items): UniverseCache => {
       const next: UniverseCache = { at: Date.now(), items, set: new Set(items.map((i) => i.symbol)) };
       cache = next;
       return next;
+    })
+    .catch((e: unknown) => {
+      failedAt = Date.now();
+      throw e;
     })
     .finally(() => {
       inflight = null;

@@ -1,4 +1,4 @@
-import { finiteNum, MAX_QTY, normalizeTimestampMs, priceNum, saneTs } from "./sanitize.ts";
+import { finiteNum, MAX_QTY, normalizeTimestampMs, priceNum, saneTs, trueNow } from "./sanitize.ts";
 import type { Candle, ContractKline } from "./types.ts";
 
 export const MIN1_MS = 60_000;
@@ -23,7 +23,7 @@ const n = (v: unknown): number | null => (typeof v === "number" && Number.isFini
  * push.kline data: {"symbol","interval":"Min1","t":<sec>,"o","c","h","l","a":<USDT>,"q":<contracts>}.
  * The spec names the volume field `v`. MEXC actually sends `q`, so both are accepted.
  */
-export function parseKlinePush(data: unknown, now = Date.now()): Candle | null {
+export function parseKlinePush(data: unknown, now = trueNow()): Candle | null {
   if (!isObj(data)) return null;
   const rawT = n(data.t);
   const o = priceNum(data.o);
@@ -63,7 +63,7 @@ export interface Trade {
  * push.deal data: {"p":60417.5,"v":1,"T":2,"O":1,"M":2,"t":1795296368642}. MEXC may also batch it
  * as an array. Returned oldest first, so a batch applied in order leaves its newest fill as the close.
  */
-export function parseDealPush(data: unknown, now = Date.now()): Trade[] {
+export function parseDealPush(data: unknown, now = trueNow()): Trade[] {
   const rows = dealRows(data);
   const out: Trade[] = [];
   for (const d of rows) {
@@ -223,6 +223,11 @@ export function reconcileKline(series: Candle[], k: Candle, fresh: boolean, keep
 /* ------------------------------------------------------------------ */
 /* Min1 series                                                         */
 /* ------------------------------------------------------------------ */
+
+/** A candle moved to a new open `o`. Its old open doesn't count as a high or low it traded at. */
+export function reanchor(c: Candle, o: number): Candle {
+  return { ...c, o, h: Math.max(o, c.c, c.h > c.o ? c.h : 0), l: Math.min(o, c.c, c.l < c.o ? c.l : Infinity) };
+}
 
 /** Merges a Min1 candle into the series in place: replaces the same minute or appends a newer one (REST re-hydration). */
 export function mergeMin1(series: Candle[], c: Candle): void {

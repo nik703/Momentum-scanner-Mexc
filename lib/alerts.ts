@@ -2,6 +2,8 @@
 export const ALERT_ZONE = 10;
 /** Ranks 1..HYSTERESIS_ZONE stay in the known set (the re-arm band). */
 export const HYSTERESIS_ZONE = 15;
+/** A contract without data for less than this is the same entry when it comes back. */
+export const GONE_HOLD_MS = 5 * 60_000;
 
 /** Silent seeding: replace the registry with the current Ranks 1–15. */
 export function seedKnownTop15(known: Set<string>, ranked: readonly string[]): void {
@@ -41,6 +43,13 @@ export interface AlertTick {
   hold?: ReadonlySet<string>;
   /** Timeframe + volume filters. A change reseeds both registries silently. */
   contextKey: string;
+  /** The boards have data: empty ones are really empty. */
+  loaded: boolean;
+  /** Every contract with data now, filtered out or not. One that drops out for a few minutes stays known. */
+  tracked?: ReadonlySet<string>;
+  /** Contracts whose data came late: where they rank isn't news. */
+  late?: ReadonlySet<string>;
+  now?: number;
   /** Live socket CONNECTED. */
   live: boolean;
   /** Inspection drawer open: registries keep updating, but nothing is audible. */
@@ -67,6 +76,8 @@ export class LeaderboardAlertEngine {
   readonly gainersKnownTop15 = new Set<string>();
   readonly losersKnownTop15 = new Set<string>();
   private contextKey: string | null = null;
+  /** Known contracts without data, and since when. */
+  private gone = new Map<string, number>();
 
   /** Silently replaces both registries with the current Ranks 1–15 (no entries, no sound). */
   reseed(gainers: readonly string[], losers: readonly string[]): void {
@@ -75,19 +86,40 @@ export class LeaderboardAlertEngine {
   }
 
   tick(t: AlertTick): AlertDecision {
-    if (t.gainers.length === 0 && t.losers.length === 0) {
-      return { gainers: [], losers: [], audible: false, reseeded: false }; // not hydrated yet
-    }
+    if (!t.loaded) return { gainers: [], losers: [], audible: false, reseeded: false };
     if (this.contextKey !== t.contextKey) {
       this.contextKey = t.contextKey;
       seedKnownTop15(this.gainersKnownTop15, t.gainers);
       seedKnownTop15(this.losersKnownTop15, t.losers);
       return { gainers: [], losers: [], audible: false, reseeded: true };
     }
-    const g = evaluateTop10Entries(this.gainersKnownTop15, t.gainers, t.hold);
-    const l = evaluateTop10Entries(this.losersKnownTop15, t.losers, t.hold);
+    const hold = this.holdGone(t);
+    if (t.late?.size) {
+      for (const s of t.gainers.slice(0, HYSTERESIS_ZONE)) if (t.late.has(s)) this.gainersKnownTop15.add(s);
+      for (const s of t.losers.slice(0, HYSTERESIS_ZONE)) if (t.late.has(s)) this.losersKnownTop15.add(s);
+    }
+    const g = evaluateTop10Entries(this.gainersKnownTop15, t.gainers, hold);
+    const l = evaluateTop10Entries(this.losersKnownTop15, t.losers, hold);
     if (!t.live) return { gainers: [], losers: [], audible: false, reseeded: false };
     const fresh = g.length > 0 || l.length > 0;
     return { gainers: g, losers: l, audible: fresh && !t.muted, reseeded: false };
+  }
+
+  /** `t.hold` plus known contracts that dropped out of the data (24h rank 151, a failed request) moments ago. */
+  private holdGone(t: AlertTick): ReadonlySet<string> | undefined {
+    if (!t.tracked) return t.hold;
+    const now = t.now ?? Date.now();
+    const hold = new Set(t.hold);
+    for (const s of [...this.gainersKnownTop15, ...this.losersKnownTop15]) {
+      if (t.tracked.has(s)) {
+        this.gone.delete(s);
+        continue;
+      }
+      const since = this.gone.get(s) ?? now;
+      this.gone.set(s, since);
+      if (now - since < GONE_HOLD_MS) hold.add(s);
+      else this.gone.delete(s);
+    }
+    return hold;
   }
 }

@@ -42,6 +42,7 @@ export function useFormationHighlights(
     // Not the selected one: useTfCandles attaches it, and attaching twice would double its volume.
     const others = BIAS_TIMEFRAMES.filter((tf) => tf !== "1m" && tf !== selected);
     let stopped = false;
+    let busy = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const attached = new Map<BiasTimeframe, { series: unknown; off: () => void }>();
     const attach = () => {
@@ -54,6 +55,9 @@ export function useFormationHighlights(
       }
     };
     const refresh = async () => {
+      if (busy) return;
+      busy = true;
+      clearTimeout(timer);
       const now = Date.now();
       const queue =
         document.visibilityState === "hidden" ? [] : others.filter((tf) => now - (peekTf(symbol, tf)?.series.fetchedAt ?? 0) >= REFRESH_MS);
@@ -63,13 +67,20 @@ export function useFormationHighlights(
         }
       };
       await Promise.all(Array.from({ length: PARALLEL }, worker));
+      busy = false;
       if (!stopped) timer = setTimeout(refresh, 30_000);
     };
     attach();
     const off = subscribeTf(attach);
     void refresh();
+    // Nothing is loaded in a hidden tab: catch up as soon as it is looked at.
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       stopped = true;
+      document.removeEventListener("visibilitychange", onVisible);
       clearTimeout(timer);
       off();
       for (const a of attached.values()) a.off();
@@ -83,7 +94,7 @@ export function useFormationHighlights(
     const seen = new Set<ChartTf>();
     const check = () => {
       const price = live.live().price ?? undefined;
-      const now = Date.now();
+      const now = live.serverNow();
       const next: FormationMap = {};
       for (const tf of BIAS_TIMEFRAMES) {
         const candles = tf === "1m" ? latest.current.min1 : getTf(symbol, tf)?.candles;

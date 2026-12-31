@@ -8,7 +8,8 @@ import { safeJsonParse } from "./sanitize.ts";
  * - A registry of the channels the app currently WANTS. It is driven by `setFocus`:
  *     focus = null    -> scanner mode:      sub.tickers (market-wide)
  *     focus = SYMBOL  -> single-coin mode:  sub.ticker + sub.kline(Min1) + sub.deal for SYMBOL,
- *                        plus sub.ticker for other coins with a price alert (`setWatch`)
+ *     Coins with a price alert (`setWatch`) that these don't cover get sub.deal, so short wicks
+ *     count too, and in single-coin mode sub.ticker.
  *   On every (re)connect the whole registry is re-sent, so the active mode survives drops.
  * - Mode changes are diffed: unsub frames for channels being dropped are always sent BEFORE sub
  *   frames for new ones (unsub.tickers -> sub.ticker/kline/deal; unsub prev -> sub next).
@@ -46,9 +47,14 @@ export function focusChannels(symbol: string): ChannelSpec[] {
   ];
 }
 
-/** Prices of the alert coins `focus` doesn't cover. The market-wide stream already has them all. */
+/** Trades of the alert coins `focus` doesn't cover, and their tickers unless the market-wide stream has them. */
 export function watchChannels(symbols: readonly string[], focus: string | null): ChannelSpec[] {
-  return focus === null ? [] : symbols.filter((s) => s !== focus).map((s) => focusChannels(s)[0]);
+  return symbols
+    .filter((s) => s !== focus)
+    .flatMap((s) => {
+      const [ticker, , deal] = focusChannels(s);
+      return focus === null ? [deal] : [ticker, deal];
+    });
 }
 
 /** Frames to move from one channel set to another: every unsub first, then every sub. */
@@ -84,10 +90,10 @@ class MexcMultiplexer {
     this.apply();
   }
 
-  /** Coins with a price alert: their prices keep coming while another coin is open. */
+  /** Coins with a price alert: every trade of theirs keeps coming, whatever is open. */
   setWatch(symbols: readonly string[]): void {
     this.watch = symbols;
-    if (this.focus) this.apply();
+    if (this.focus !== undefined) this.apply();
   }
 
   /** Drops the single-coin channels for a focus that turned out invalid (404), keeping focus mode. */

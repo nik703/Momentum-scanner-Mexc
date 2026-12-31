@@ -14,13 +14,14 @@ import {
 import {
   DEFAULT_BARS,
   LIVE_PAN,
+  MIN_BARS,
   RIGHT_MARGIN_PX,
+  barsSince,
   candleX,
   capacityFor,
   clampBars,
   computeViewport,
   fitWatermarkPx,
-  indexAtX,
   isLive,
   offsetOf,
   panRange,
@@ -34,7 +35,7 @@ import {
 import { buildDisplayCandles, gridPhase } from "@/lib/candles";
 import { bucketLiquidations, liqBarLayout, TF_BUCKET_MS, type LiqBucket } from "@/lib/liqBuckets";
 import type { LiveView } from "@/lib/contractFeed";
-import type { LiqEvent } from "@/lib/liquidations";
+import type { LiqPoint } from "@/lib/liquidations";
 import { fmtPrice, fmtUsd } from "@/lib/format";
 import { railAt, type Formation } from "@/lib/formations";
 import { BIAS_TIMEFRAMES, TF_MS, tfLabel } from "@/lib/timeframes";
@@ -75,11 +76,16 @@ const VOL_SHARE = 0.22; // share of plot height used by the volume histogram
 const GAP = 6; // gap between price and volume panes
 const ZOOM_STEP = 1.25; // per +/- click
 const DRAG_THRESHOLD_PX = 3;
-/** Vertical travel that takes over the price scale. More for a finger, so a sideways swipe keeps auto-scaling. */
-const FREE_Y_PX = { mouse: 4, touch: 10 } as const;
+/** Travel in a direction before a drag leaves auto-scale (up/down) or live (sideways). More for a finger, which wobbles. */
+const FREE_PX = { mouse: 4, touch: 10 } as const;
 /** Holding a finger still this long shows the crosshair. */
 const LONG_PRESS_MS = 350;
-const PLUS_PX = 32; // tap area of the "+" (the icon is 18px)
+const PLUS_PX = 18;
+/** Half the area that takes a click or tap on the "+". */
+const PLUS_REACH = { mouse: 9, touch: 16 } as const;
+/** A finger this close to the price axis would cover the "+" (and tap it by accident), so it moves onto the axis. */
+const PLUS_CLEAR_PX = 40;
+const DAY_MS = 86_400_000;
 /** Minimum rendered body height (CSS px): Smooth keeps single-trade buckets legible. */
 const MIN_BODY_RAW = 1;
 const MIN_BODY_SMOOTH = 3;
@@ -130,7 +136,7 @@ function readPalette(el: Element): Palette {
 function fmtTime(t: number, tf: ChartTimeframe, intervalMs = 60_000): string {
   const d = new Date(t);
   const p = (n: number) => String(n).padStart(2, "0");
-  if (tf === "TF" && intervalMs >= 86_400_000) return `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  if (tf === "TF" && intervalMs >= DAY_MS) return `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`; // days open at 00:00 UTC
   if (tf === "TF" && intervalMs >= 14_400_000) return `${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   return tf === "1M" || tf === "TF" ? `${p(d.getHours())}:${p(d.getMinutes())}` : `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
@@ -139,9 +145,9 @@ function fmtTime(t: number, tf: ChartTimeframe, intervalMs = 60_000): string {
 function fmtCrossTime(t: number, tf: ChartTimeframe, intervalMs: number): string {
   if (tf !== "TF") return fmtTime(t, tf);
   const d = new Date(t);
+  if (intervalMs >= DAY_MS) return `${d.getUTCFullYear()}-${fmtTime(t, tf, intervalMs)}`;
   const p = (n: number) => String(n).padStart(2, "0");
-  const day = `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-  return intervalMs >= 86_400_000 ? `${d.getFullYear()}-${day}` : `${day} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 /** Index of the candle opening at `t` (searched from the newest end), or -1. */
@@ -193,9 +199,10 @@ type Gesture =
       pointerId: number;
       startX: number;
       startY: number;
-      startOffset: number;
       slotW: number;
       pad: number;
+      /** Where the sideways move began, the offset it moves and the newest candle then; null until it takes over. */
+      side: { x: number; offset: number; newestT: number } | null;
       /** Where the vertical move began and the range it moves; null until it takes over. */
       free: { y: number; range: PriceRange } | null;
     }
@@ -262,13 +269,34 @@ interface PaintInput {
   formation: Formation | null;
 }
 
-/** What a frame ended up showing: the pointer math and the "+" button follow it. */
+/** The crosshair's position. `touch`: a finger placed it. */
+interface Hover {
+  x: number;
+  y: number;
+  touch: boolean;
+}
+
+/** What a frame ended up showing: the pointer math, the readout and the "+" follow it. */
 interface Painted {
   range: PriceRange;
   priceH: number;
   axisX: number;
+  axisW: number;
+  /** Open time of the candle under the crosshair. */
+  hoverT: number | null;
   /** Price under the crosshair, while it is in the price pane. */
   crossPrice: number | null;
+}
+
+const priceAt = (p: Painted, y: number) => p.range.hi - (y / p.priceH) * (p.range.hi - p.range.lo);
+
+/** Center of the "+": on the crosshair, against the price axis. */
+function plusAt(hover: Hover | null, p: Painted | null): { x: number; y: number } | null {
+  if (!hover || !p || hover.y < 0 || hover.y > p.priceH || !(priceAt(p, hover.y) > 0)) return null;
+  if (hover.touch && hover.x > p.axisX - PLUS_CLEAR_PX) {
+    return { x: p.axisX + p.axisW / 2, y: hover.y + (hover.y > p.priceH - 40 ? -24 : 24) }; // next to the price tag
+  }
+  return { x: p.axisX - 11, y: hover.y };
 }
 
 /**
@@ -279,7 +307,7 @@ function paintChart(
   canvas: HTMLCanvasElement,
   size: { w: number; h: number; dpr: number },
   inp: PaintInput,
-  hover: { x: number; y: number } | null,
+  hover: Hover | null,
   onAxis: (w: number) => void,
 ): Painted | null {
   const ctx = canvas.getContext("2d");
@@ -300,8 +328,8 @@ function paintChart(
     ctx.font = font(10);
     ctx.textBaseline = "middle";
 
-    // Size the price scale to the widest label we'll draw (ticks + live price + VOL), so 6-digit
-    // and long sub-cent prices never clip against the canvas edge.
+    // Size the price scale to the widest label it may show, so 6-digit and long sub-cent prices never
+    // clip. Measured with all decimals: the width must not change as prices pass round numbers.
     const n0 = candles.length;
     let measuredAxis = AXIS_MIN_W;
     if (n0 > 0) {
@@ -313,7 +341,8 @@ function paintChart(
         hi0 = Math.max(hi0, candles[i].h);
       }
       if (inp.range) ({ lo: lo0, hi: hi0 } = inp.range);
-      const labels = [...niceTicks(lo0, hi0).map(formatPrice), formatPrice(candles[n0 - 1].c), "VOL", "$999.9M"];
+      const top = Math.max(hi0 + (hi0 - lo0) * 0.08, candles[n0 - 1].c, inp.formation?.estimate ? inp.formation.target : 0);
+      const labels = [formatPrice(top), formatPrice(Math.floor(top) + 0.888888), ...inp.alerts.map((a) => a.text), "$999.9M"];
       for (const l of labels) measuredAxis = Math.max(measuredAxis, ctx.measureText(l).width + AXIS_PAD);
     }
     const AXIS_W = Math.min(AXIS_MAX_W, Math.ceil(measuredAxis));
@@ -373,8 +402,9 @@ function paintChart(
       const vv = useTurnover ? c.a : c.v;
       if (vv > vmax) vmax = vv;
     }
-    // The rails' breakout points and the projected target stay on screen.
-    if (inp.live && fOn && formation && !formation.brokeOut && fBase + formation.lastIndex >= vp.start) {
+    // The rails' breakout points and the projected target stay on screen, also while panning next to them.
+    const beside = inp.live || (inp.pad > 0 && fOn && fBase + formation.lastIndex < vp.right);
+    if (beside && fOn && formation?.estimate && fBase + formation.lastIndex >= vp.start) {
       for (const p of [
         formation.trigger,
         formation.target,
@@ -403,6 +433,7 @@ function paintChart(
     // 2) Price gridlines + axis labels (labels under another tag are skipped)
     ctx.textAlign = "left";
     const tags = [y(candles[n - 1].c), ...inp.alerts.map((a) => y(a.price)), ...(hover && hover.y <= priceH ? [hover.y] : [])];
+    let lastText = "";
     for (const t of niceTicks(lo, hi)) {
       const yy = crisp(y(t), dpr);
       if (t <= 0 || yy < 6 || yy > priceH - 4) continue;
@@ -414,9 +445,11 @@ function paintChart(
       ctx.lineTo(axisX, yy);
       ctx.stroke();
       ctx.setLineDash([]);
-      if (collides) continue;
+      const text = formatPrice(t);
+      if (collides || text === lastText) continue; // a range of about one price step repeats itself
+      lastText = text;
       ctx.fillStyle = pal.fg3;
-      ctx.fillText(formatPrice(t), axisX + 5, yy);
+      ctx.fillText(text, axisX + 5, yy);
     }
 
     // 3) Background price watermark: after the grid, BEFORE volume, wicks, bodies, price line
@@ -582,10 +615,12 @@ function paintChart(
     ctx.textAlign = "center";
     const labelPx = timeframe === "1M" || (timeframe === "TF" && intervalMs < 14_400_000) ? 56 : 74;
     const every = Math.max(1, Math.ceil(labelPx / vp.slotW));
+    let lastX = -Infinity;
     for (let i = vp.start; i < vp.end; i++) {
       if (Math.floor(candles[i].t / intervalMs) % every !== 0) continue; // tied to the time, so labels move with the candles
       const xx = candleX(vp, i);
-      if (xx < 22 || xx > plotW - 22) continue;
+      if (xx < 22 || xx > plotW - 22 || xx - lastX < labelPx * 0.8) continue; // missing candles bring labels closer together
+      lastX = xx;
       ctx.fillText(fmtTime(candles[i].t, timeframe, intervalMs), xx, plotH + TIME_H / 2 + 1);
     }
 
@@ -596,11 +631,13 @@ function paintChart(
 
     // 7) Crosshair (topmost): faded dashed lines on both axes, each with a tag. The vertical one snaps to a bar.
     let crossPrice: number | null = null;
+    let hoverT: number | null = null;
     if (hover && hover.y >= 0 && hover.y <= plotH) {
       const slot = slotAtX(vp, Math.min(hover.x, plotW));
       const onPlot = hover.x >= 0 && hover.x <= axisX;
       const inPrice = hover.y <= priceH;
-      const hx = crisp(candleX(vp, slot), dpr);
+      const hx = crisp(Math.min(candleX(vp, slot), axisX - 1), dpr);
+      if (onPlot && slot >= 0 && slot < n) hoverT = candles[slot].t;
       const hy = crisp(hover.y, dpr);
       ctx.strokeStyle = pal.fg2;
       ctx.lineWidth = 1 / dpr;
@@ -637,7 +674,7 @@ function paintChart(
       }
     }
     canvas.dataset.crossPrice = crossPrice === null ? "" : String(crossPrice);
-    return { range: { lo, hi }, priceH, axisX, crossPrice };
+    return { range: { lo, hi }, priceH, axisX, axisW: AXIS_W, crossPrice, hoverT };
 }
 
 const FORMATION_TINT = { BULLISH: "rgba(16, 185, 129, 0.05)", BEARISH: "rgba(239, 68, 68, 0.05)" } as const;
@@ -718,8 +755,8 @@ function paintFormation(
   canvas.dataset.formation = f.pattern;
   canvas.dataset.formationDirection = f.direction;
   canvas.dataset.formationPivots = String(dots);
-  // The breakout already happened: keep the rails, drop the estimate.
-  if (f.brokeOut) {
+  // Broken out, no sensible target, or dragged out of view: only the rails.
+  if (!f.estimate || (!inp.live && X(b) > plotW)) {
     canvas.dataset.formationProjection = "0";
     canvas.dataset.formationLabel = "";
     ctx.restore();
@@ -754,7 +791,15 @@ function paintFormation(
   ctx.arc(x0, y0, 2, 0, Math.PI * 2);
   ctx.fill();
 
-  // Label, e.g. "FALLING WEDGE · EST +3.2%", kept inside the plot.
+  // Label at the target, e.g. "FALLING WEDGE · EST +3.2%", kept inside the plot.
+  canvas.dataset.formationProjection = "1";
+  canvas.dataset.formationTriggerY = y0.toFixed(1);
+  canvas.dataset.formationTargetY = y1.toFixed(1);
+  if (x1 < 0 || y1 < 0 || y1 > priceH) {
+    canvas.dataset.formationLabel = "";
+    ctx.restore();
+    return;
+  }
   const pct = f.targetPct;
   const label = `${f.pattern} · EST ${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`;
   ctx.font = g.font(10, 600);
@@ -770,10 +815,7 @@ function paintFormation(
   ctx.font = g.font(10);
   ctx.restore();
 
-  canvas.dataset.formationProjection = "1";
   canvas.dataset.formationLabel = label;
-  canvas.dataset.formationTriggerY = y0.toFixed(1);
-  canvas.dataset.formationTargetY = y1.toFixed(1);
 }
 
 export function MicroChart({
@@ -819,7 +861,7 @@ export function MicroChart({
   /** Draw liquidation bars over the volume bars (setting lives in the drawer's cog). */
   liqOverlay?: boolean;
   /** Cross-exchange liquidation events for this coin (rolling window + session tape). */
-  liquidations?: readonly LiqEvent[];
+  liquidations?: readonly LiqPoint[];
   /**
    * Live feed fast path. When given, the canvas reads the feed's own 1M / 10S / 1S buffers and
    * repaints on the next animation frame after every tick, independently of React renders.
@@ -828,11 +870,13 @@ export function MicroChart({
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const hoverRef = useRef<{ x: number; y: number } | null>(null);
+  const hoverRef = useRef<Hover | null>(null);
   const sizeRef = useRef({ w: 0, h: height, dpr: 1 });
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef<Gesture>({ kind: "none" });
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  /** The candle under the crosshair, as last painted: it changes with the pointer, but also with new candles and zoom. */
+  const [hoverT, setHoverT] = useState<number | null>(null);
+  const hoverTRef = useRef<number | null>(null);
   // Axis width measured during draw (canvas text metrics). Kept in state so the Live pill and
   // the pointer math line up with the drawn plot. Only updated when it actually changes.
   const [axisW, setAxisW] = useState(58);
@@ -849,7 +893,9 @@ export function MicroChart({
     setShownKey(viewKey);
     setViews((all) => ({ ...all, [timeframe]: { ...all[timeframe], ...HOME } }));
   }
-  const plusRef = useRef<HTMLButtonElement>(null);
+  const plusRef = useRef<HTMLSpanElement>(null);
+  /** The pointer went down on the "+". */
+  const plusDown = useRef(false);
   const paintedRef = useRef<Painted | null>(null);
   const pressTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // Smoothing targets the fast trade-built charts. 1M and bias-timeframe candles are exchange OHLC and stay raw.
@@ -970,12 +1016,23 @@ export function MicroChart({
       if (process.env.NODE_ENV !== "production") console.warn("[MicroChart] draw failed", e);
     }
     if (painted) paintedRef.current = painted;
-    // The "+" sits on the crosshair, against the price axis. Moved directly: no render per pointer move.
+    const under = painted?.hoverT ?? null;
+    if (under !== hoverTRef.current) {
+      hoverTRef.current = under;
+      setHoverT(under);
+    }
+    // The "+" is moved directly: no render per pointer move.
     const plus = plusRef.current;
     if (plus) {
-      const at = painted?.crossPrice && painted.crossPrice > 0 ? hoverRef.current : null;
+      const hover = hoverRef.current;
+      const at = plusAt(hover, painted);
       plus.style.visibility = at ? "visible" : "hidden";
-      if (at && painted) plus.style.transform = `translate(${painted.axisX - PLUS_PX / 2 - 11}px, ${at.y - PLUS_PX / 2}px)`;
+      if (at) plus.style.transform = `translate(${at.x - PLUS_PX / 2}px, ${at.y - PLUS_PX / 2}px)`;
+      const hot = !!at && !!hover && !hover.touch && Math.abs(hover.x - at.x) <= PLUS_REACH.mouse;
+      if (plus.dataset.hot !== String(hot)) {
+        plus.dataset.hot = String(hot);
+        canvas.title = hot ? "Alert me once at this price" : "";
+      }
     }
     // Instrumentation for latency / live-candle checks: which frame, the live candle, when.
     canvas.dataset.frame = String(++frameSeqRef.current);
@@ -1023,14 +1080,17 @@ export function MicroChart({
     const resize = () => {
       const dpr = Math.min(3, window.devicePixelRatio || 1);
       const w = Math.floor(wrap.clientWidth);
+      const h = Math.floor(wrap.clientHeight);
       const cur = sizeRef.current;
-      if (cur.w === w && cur.h === height && cur.dpr === dpr && canvas.width === Math.round(w * dpr)) return;
-      sizeRef.current = { w, h: height, dpr };
+      if (cur.w === w && cur.h === h && cur.dpr === dpr && canvas.width === Math.round(w * dpr)) return;
+      sizeRef.current = { w, h, dpr };
       canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(height * dpr);
+      canvas.height = Math.round(h * dpr);
       canvas.style.width = `${w}px`;
-      canvas.style.height = `${height}px`;
-      schedule();
+      canvas.style.height = `${h}px`;
+      // Setting the size clears the canvas: paint now, or it stays blank until the next frame.
+      if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
+      drawCanvas();
     };
     resize();
     const ro = new ResizeObserver(resize);
@@ -1039,14 +1099,24 @@ export function MicroChart({
     const mo = new MutationObserver(schedule);
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     void document.fonts?.ready.then(schedule);
-    const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
-    mq.addEventListener("change", resize);
+    // Matches one zoom level only, so it is renewed after every change.
+    let mq: MediaQueryList | null = null;
+    const watchDpr = () => {
+      mq?.removeEventListener("change", onDpr);
+      mq = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      mq.addEventListener("change", onDpr);
+    };
+    const onDpr = () => {
+      resize();
+      watchDpr();
+    };
+    watchDpr();
     return () => {
       ro.disconnect();
       mo.disconnect();
-      mq.removeEventListener("change", resize);
+      mq?.removeEventListener("change", onDpr);
     };
-  }, [height, schedule]);
+  }, [height, schedule, drawCanvas]);
 
   useEffect(
     () => () => {
@@ -1058,6 +1128,13 @@ export function MicroChart({
   );
 
   // ---- interactions ----
+  // A drag belongs to the timeframe it began on.
+  useEffect(() => {
+    gesture.current = { kind: "none" };
+    pointers.current.clear();
+    clearTimeout(pressTimer.current);
+  }, [viewKey]);
+
   // Same geometry as the frame: future slots are reserved while a formation projection follows live.
   const reserving = !!formation && candles.some((c) => c.t === formation.times[0]);
   const pad = following ? (reserving ? FORMATION_FUTURE_BARS : 0) : view.pad;
@@ -1090,15 +1167,16 @@ export function MicroChart({
       }
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1; // lines / pages -> px
       const factor = Math.exp((e.deltaY * unit) / 300);
-      if (factor !== 1) zoomBy(factor);
+      // Fractions of a bar add up: a trackpad sends many small steps.
+      setView((v) => ({ ...v, bars: Math.min(capacity, Math.max(MIN_BARS, Math.min(v.bars, capacity) * factor)) }));
     };
   });
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    const wrap = wrapRef.current;
+    if (!wrap) return;
     const onWheel = (e: WheelEvent) => wheelRef.current(e);
-    canvas.addEventListener("wheel", onWheel, { passive: false });
-    return () => canvas.removeEventListener("wheel", onWheel);
+    wrap.addEventListener("wheel", onWheel, { passive: false });
+    return () => wrap.removeEventListener("wheel", onWheel);
   }, []);
 
   const localPoint = (e: { clientX: number; clientY: number }) => {
@@ -1107,15 +1185,14 @@ export function MicroChart({
   };
   const onAxis = (x: number) => x > sizeRef.current.w - axisW;
 
-  const updateHover = (pt: { x: number; y: number } | null) => {
-    hoverRef.current = pt;
-    if (!pt) {
-      setHoverIdx(null);
-    } else {
-      const idx = indexAtX(computeViewport(n, visibleBars + pad, rightOffset - pad, slotWidth() * (visibleBars + pad)), pt.x);
-      setHoverIdx(idx >= 0 ? idx : null);
-    }
+  const updateHover = (pt: { x: number; y: number } | null, touch = false) => {
+    hoverRef.current = pt && { x: pt.x, y: pt.y, touch };
     schedule();
+  };
+  const overPlus = (pt: { x: number; y: number }, touch: boolean) => {
+    const at = onAddAlert ? plusAt(hoverRef.current, paintedRef.current) : null;
+    const reach = PLUS_REACH[touch ? "touch" : "mouse"];
+    return at !== null && Math.abs(pt.x - at.x) <= reach && Math.abs(pt.y - at.y) <= reach;
   };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -1128,6 +1205,7 @@ export function MicroChart({
       /* NotFoundError for pointers that are no longer active (e.g. synthetic or interrupted touches) */
     }
     clearTimeout(pressTimer.current);
+    plusDown.current = false;
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
       gesture.current = { kind: "pinch", startDist: Math.hypot(a.x - b.x, a.y - b.y) || 1, startBars: visibleBars };
@@ -1138,17 +1216,19 @@ export function MicroChart({
     const pointerId = e.pointerId;
     const at = { pointerId, startX: pt.x, startY: pt.y };
     const touch = e.pointerType !== "mouse";
+    if (!touch) updateHover(pt);
+    plusDown.current = overPlus(pt, touch);
     if (onAxis(pt.x) && paintedRef.current) {
       gesture.current = { kind: "scale", pointerId, startY: pt.y, range: paintedRef.current.range, moved: false };
     } else if (touch && hoverRef.current) {
       gesture.current = { kind: "cross", ...at, from: hoverRef.current, moved: false, opened: false };
     } else {
-      gesture.current = { kind: "pending", ...at, startOffset: rightOffset, slotW: slotWidth(), pad, free: null };
+      gesture.current = { kind: "pending", ...at, slotW: slotWidth(), pad, side: null, free: null };
       if (touch) {
         pressTimer.current = setTimeout(() => {
           if (gesture.current.kind !== "pending") return;
           gesture.current = { kind: "cross", ...at, from: pt, moved: false, opened: true };
-          updateHover(pt);
+          updateHover(pt, true);
         }, LONG_PRESS_MS);
       }
     }
@@ -1156,6 +1236,10 @@ export function MicroChart({
 
   const onPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const pt = localPoint(e);
+    if (e.pointerType === "mouse" && e.buttons === 0 && gesture.current.kind !== "none") {
+      gesture.current = { kind: "none" }; // the button came up where we couldn't see it
+      pointers.current.delete(e.pointerId);
+    }
     if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, pt);
     const g = gesture.current;
     const painted = paintedRef.current;
@@ -1180,7 +1264,7 @@ export function MicroChart({
         if (!g.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
         g.moved = true;
         const { w, h } = sizeRef.current;
-        updateHover({ x: Math.min(w - axisW - 1, Math.max(0, g.from.x + dx)), y: Math.min(h - TIME_H, Math.max(0, g.from.y + dy)) });
+        updateHover({ x: Math.min(w - axisW - 1, Math.max(0, g.from.x + dx)), y: Math.min(h - TIME_H, Math.max(0, g.from.y + dy)) }, true);
         return;
       }
       if (g.kind === "pending") {
@@ -1189,19 +1273,26 @@ export function MicroChart({
         g.kind = "pan";
         updateHover(null);
       }
-      // Up and down: from auto-scale only after a clear vertical move, then freely.
+      // Each direction leaves auto-scale, or live, only after a clear move that way; then it is free.
+      const clear = FREE_PX[e.pointerType === "mouse" ? "mouse" : "touch"];
       if (!g.free) {
-        const slack = view.range ? 0 : FREE_Y_PX[e.pointerType === "mouse" ? "mouse" : "touch"];
-        if (view.range || Math.abs(dy) >= slack) g.free = { y: g.startY + Math.sign(dy) * slack, range: painted.range };
+        const slack = view.range ? 0 : clear;
+        if (Math.abs(dy) >= slack) g.free = { y: g.startY + Math.sign(dy) * slack, range: painted.range };
+      }
+      if (!g.side) {
+        const slack = following ? clear : 0;
+        if (Math.abs(dx) >= slack) g.side = { x: g.startX + Math.sign(dx) * slack, offset: rightOffset, newestT: times[n - 1] };
       }
       const range = g.free ? panRange(g.free.range, pt.y - g.free.y, painted.priceH) : null;
       // Drag right = pull older bars into view (offset grows). Drag left = toward live, and past it.
-      setView((v) => ({ ...v, ...panTo(times, g.startOffset + dx / g.slotW, visibleBars), pad: g.pad, range: range ?? v.range }));
+      // The candles stay under the pointer while new ones arrive.
+      const pan = g.side ? panTo(times, g.side.offset + barsSince(times, g.side.newestT) + (pt.x - g.side.x) / g.slotW, visibleBars, false) : null;
+      setView((v) => ({ ...v, ...pan, pad: g.pad, range: range ?? v.range }));
       return;
     }
     if (e.pointerType === "mouse") {
-      e.currentTarget.style.cursor = onAxis(pt.x) ? "ns-resize" : "";
       updateHover(pt);
+      e.currentTarget.style.cursor = overPlus(pt, false) ? "pointer" : onAxis(pt.x) ? "ns-resize" : "";
     }
   };
 
@@ -1216,24 +1307,23 @@ export function MicroChart({
       /* already released */
     }
     if (pointers.current.size === 0 || g.kind === "pinch") gesture.current = { kind: "none" }; // lifting one finger ends the pinch
+    if (g.kind === "pan") setView((v) => ({ ...v, ...panTo(times, offsetOf(times, v, visibleBars), visibleBars) })); // next to live: follow it
     if (!up) return;
-    if (e.pointerType === "mouse") updateHover(localPoint(e));
+    if (plusDown.current && (g.kind === "pending" || ((g.kind === "scale" || g.kind === "cross") && !g.moved))) addAlertHere();
+    else if (e.pointerType === "mouse") updateHover(localPoint(e));
     // Touch: a tap shows the crosshair, the next one hides it.
-    else if (g.kind === "pending") updateHover(localPoint(e));
+    else if (g.kind === "pending") updateHover(localPoint(e), true);
     else if (g.kind === "cross" && !g.moved && !g.opened) updateHover(null);
   };
 
-  /** Moving between the canvas and the "+" on it isn't leaving the chart. */
   const onPointerLeave = (e: ReactPointerEvent<HTMLElement>) => {
-    if (e.pointerType !== "mouse" || gesture.current.kind !== "none") return;
-    if (e.relatedTarget !== null && (e.relatedTarget === plusRef.current || e.relatedTarget === canvasRef.current)) return;
-    updateHover(null);
+    if (e.pointerType === "mouse" && gesture.current.kind === "none") updateHover(null);
   };
 
   const addAlertHere = () => {
-    const p = paintedRef.current?.crossPrice;
-    if (!p) return;
-    const text = formatPrice(p);
+    const at = hoverRef.current;
+    if (!at || !paintedRef.current) return;
+    const text = formatPrice(priceAt(paintedRef.current, at.y));
     const price = Number(text.replace(/,/g, "")); // exactly what the label says
     if (price > 0) onAddAlert?.(price, text);
   };
@@ -1253,7 +1343,7 @@ export function MicroChart({
     e.stopPropagation();
   };
 
-  const shown = (hoverIdx !== null ? candles[hoverIdx] : undefined) ?? candles[n - 1] ?? null;
+  const shown = (hoverT !== null ? candles[indexOfTime(candles, hoverT)] : undefined) ?? candles[n - 1] ?? null;
   const up = shown ? shown.c >= shown.o : true;
   const shownLiq = shown && liqByBucket ? liqByBucket.get(shown.t) : undefined;
 
@@ -1275,7 +1365,14 @@ export function MicroChart({
         {timeframeControl}
       </div>
 
-      <div className="num flex h-8 flex-wrap content-center items-center gap-x-2.5 overflow-hidden whitespace-nowrap text-[10.5px] leading-[14px] text-fg-3 sm:h-5 sm:flex-nowrap">
+      {/* The usual number of lines is reserved, so the chart doesn't move as the crosshair does. */}
+      <div
+        className={cx(
+          "num flex flex-wrap content-center items-center gap-x-2.5 whitespace-nowrap text-[10.5px] leading-[14px] text-fg-3",
+          liqByBucket ? "min-h-[46px] sm:min-h-8" : "min-h-8 sm:min-h-5",
+        )}
+        data-testid="chart-readout"
+      >
         {shown ? (
           <>
             <span className="text-fg-2">{fmtTime(shown.t, timeframe, tfIntervalMs)}</span>
@@ -1313,13 +1410,14 @@ export function MicroChart({
                 Smooth
               </span>
             )}
-            {hoverIdx === null && <span className="hidden text-fg-3 sm:inline">{rightOffset <= 0 ? "live" : "history"}</span>}
+            {hoverT === null && <span className="hidden text-fg-3 sm:inline">{rightOffset <= 0 ? "live" : "history"}</span>}
           </>
         ) : (
           <span>—</span>
         )}
       </div>
-      <div ref={wrapRef} className="relative w-full" style={{ height }}>
+      {/* Shorter on a phone held sideways: the page has to stay scrollable around it. */}
+      <div ref={wrapRef} className="relative w-full" style={{ height: `min(${height}px, max(150px, 45vh))` }}>
         <canvas
           ref={canvasRef}
           tabIndex={0}
@@ -1363,22 +1461,16 @@ export function MicroChart({
           </div>
         )}
         {onAddAlert && (
-          <button
+          // Only drawn here: the canvas takes its clicks, so drags and the wheel work on it like next to it.
+          <span
             ref={plusRef}
-            type="button"
-            onClick={addAlertHere}
-            onPointerMove={(e) => e.pointerType === "mouse" && updateHover(localPoint(e))}
-            onPointerLeave={onPointerLeave}
-            aria-label="Set a price alert at the crosshair"
-            title="Alert me once at this price"
+            aria-hidden
             data-testid="chart-add-alert"
-            className="group absolute left-0 top-0 z-10 flex touch-none select-none items-center justify-center"
+            className="num pointer-events-none absolute left-0 top-0 z-10 flex select-none items-center justify-center rounded-[2px] border border-alert bg-panel text-[13px] leading-none text-alert data-[hot=true]:bg-alert data-[hot=true]:text-panel"
             style={{ width: PLUS_PX, height: PLUS_PX, visibility: "hidden" }}
           >
-            <span className="num flex h-[18px] w-[18px] items-center justify-center rounded-[2px] border border-alert bg-panel text-[13px] leading-none text-alert group-hover:bg-alert group-hover:text-panel">
-              +
-            </span>
-          </button>
+            +
+          </span>
         )}
         {(!following || view.range) && (
           <button

@@ -28,8 +28,8 @@ const DETAIL_MEMO_MS = 2_000;
 const DETAIL_MEMO_MAX = 256;
 const detailMemo = new Map<string, { at: number; p: Promise<ContractWithFallback> }>();
 
-/** Per client: 40 drawer opens in a burst, then 2/s. Only CDN misses reach this. */
-const limiter = new RateLimiter(40, 2);
+/** Per client: opening a coin makes up to 10 requests, so 12 coins in a burst, then one every 2s. Only CDN misses count. */
+const limiter = new RateLimiter(120, 5);
 
 function getDetail(symbol: string): Promise<ContractWithFallback> {
   const now = Date.now();
@@ -84,7 +84,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ symbol: string 
   if (tf === null) return rejectQuery("Only ?tf=1m|3m|5m|15m|30m|1h|4h|12h|1d|1w is accepted");
   const { symbol } = await ctx.params;
   // No decodeURIComponent: the router decodes once; a second decode would accept %255F-style smuggling.
-  if (!isContractSymbol(symbol)) {
+  // The raw path must match too: SOL%5FUSDT would get a CDN entry of its own.
+  if (!isContractSymbol(symbol) || !new URL(req.url).pathname.endsWith(`/${symbol}`)) {
     return jsonError(400, "Invalid symbol", "Use an uppercase USDT-M symbol like SOL_USDT", { "Cache-Control": CACHE_400 });
   }
 

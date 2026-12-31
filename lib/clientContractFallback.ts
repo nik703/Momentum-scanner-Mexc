@@ -1,3 +1,4 @@
+import { trueNow } from "./sanitize.ts";
 import { fetchVenueHistory, fetchVenueKlines, type Attempt, type FetchJson, type VenueId, type VenueKlines } from "./contractHistory.ts";
 import type { BiasTimeframe } from "./timeframes.ts";
 import { loadGateMultiplier } from "./liqSources.ts";
@@ -90,7 +91,7 @@ export async function fetchContractInBrowser(
       ticker: history.ticker,
       klines: history.candles,
       trades: history.deals,
-      generatedAt: Date.now(),
+      generatedAt: trueNow(),
     },
     attempts,
   };

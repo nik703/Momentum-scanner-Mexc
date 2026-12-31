@@ -79,3 +79,30 @@ test("the store keeps its live state for unchanged candles, and coins the server
   st.applyBootstrap(pay(now + 1000, 0, sym("A_USDT", now)));
   assert.equal(rows().B_USDT, undefined);
 });
+
+test("a refused contract is asked again before the rest of the queue, and the odd contract without candles holds nobody up", async () => {
+  const names = Array.from({ length: 60 }, (_, i) => `C${i}`);
+  const calls: string[] = [];
+  const pool = new SeriesPool<string>({
+    freshMs: 60_000, keepMs: 90_000, priority: 1, pacer: new Pacer(20, 10),
+    fetch: async (s) => {
+      calls.push(s);
+      if (s === "C59") throw new Error("no candles");
+      if (s === "C3" && calls.filter((c) => c === s).length === 1) {
+        await new Promise((r) => setTimeout(r, 5));
+        throw new MexcError("too frequent", 510);
+      }
+      return s;
+    },
+  });
+  const t0 = Date.now();
+  await pool.refresh(names, AbortSignal.timeout(8_000));
+  assert.ok(calls.lastIndexOf("C3") < 50, `asked again as request ${calls.lastIndexOf("C3") + 1}`);
+  assert.deepEqual(pool.missing(), ["C59"]);
+  assert.deepEqual(pool.pending(), ["C59"]);
+  pool.giveUp();
+  assert.deepEqual(pool.pending(), []);
+  const t1 = Date.now();
+  await pool.complete(4_000, pool.refresh(names, AbortSignal.timeout(8_000)));
+  assert.ok(Date.now() - t1 < 100, `waited ${Date.now() - t1}ms (first run ${t1 - t0}ms)`);
+});

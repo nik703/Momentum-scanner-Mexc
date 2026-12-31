@@ -18,7 +18,7 @@ export function StatusBar({
   tracked: number;
   lastTickAt: number | null;
   syncedAt: number | null;
-  /** Boards are an earlier visit's, from this time, until the first sync lands. */
+  /** Boards are from this time (an earlier visit, or before the device slept), until a sync lands. */
   staleSince?: number | null;
   audioLocked: boolean;
   /** Single-coin focus mode: market-wide stream and scanner sync are paused. */
@@ -30,10 +30,10 @@ export function StatusBar({
   return (
     <footer
       role="status"
-      aria-live="polite"
+      aria-live="off" // the clocks change all the time: only the connection status is announced
       className="num sticky bottom-0 z-20 flex h-7 items-center gap-x-4 overflow-x-auto whitespace-nowrap border-t border-line bg-panel px-2 text-[10.5px] text-fg-2 sm:px-3"
     >
-      <span className="flex items-center gap-1.5">
+      <span aria-live="polite" className="flex items-center gap-1.5">
         <span aria-hidden className={cx("h-1.5 w-1.5", ok ? "bg-gain" : "blink bg-alert")} />
         <span className={cx("font-semibold", ok ? "text-gain" : "text-alert")}>{status}</span>
       </span>

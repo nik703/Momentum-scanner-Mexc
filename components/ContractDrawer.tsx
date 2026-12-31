@@ -22,9 +22,8 @@ import { calculateBiasScore, type BiasDeal, type BiasLiq, type BiasResult } from
 import { averageTrueRange, detectChartFormation, type Formation } from "@/lib/formations";
 import { CHART_TF_MS, CHART_TIMEFRAMES, isSubMinute, tfLabel, type ChartTf } from "@/lib/timeframes";
 import type { ContractFeed, ContractSeed, ContractSnapshot } from "@/lib/contractFeed";
-import { mergeLiqEvents } from "@/lib/liqBuckets";
 import { usePriceAlerts } from "@/hooks/usePriceAlerts";
-import { addAlert, MAX_ALERTS, removeAlert } from "@/lib/priceAlerts";
+import { addAlert, MAX_ALERTS, removeAlert, type PriceAlert } from "@/lib/priceAlerts";
 import type { Trade } from "@/lib/candles";
 import type { Candle } from "@/lib/types";
 import { fmtPct, fmtUsd1, makePriceFormatter } from "@/lib/format";
@@ -237,8 +236,8 @@ function HistorySourceTag({ source }: { source: HistorySource }) {
       data-source={source}
       title={HIST_TITLE[source]}
       className={cx(
-        // Below 360px the stats grid needs the room, so the tag steps aside.
-        "hidden shrink-0 whitespace-nowrap rounded-[2px] border px-1 font-mono text-[10px] leading-[14px] tabular-nums min-[360px]:block",
+        // On narrow phones the stats grid needs the room, so the tag steps aside.
+        "hidden shrink-0 whitespace-nowrap rounded-[2px] border px-1 font-mono text-[10px] leading-[14px] tabular-nums min-[412px]:block",
         live ? "border-alert text-alert" : "border-line text-fg-3",
       )}
     >
@@ -387,24 +386,37 @@ export function ContractDrawer({
     drawerOpenedAtRef.current = Date.now();
   }, []);
 
-  // Move focus into the drawer on open, and give it back to the trigger on close.
+  // Move focus into the drawer on open, and give it back to the trigger on close. On phones the
+  // drawer covers the boards, so they can't be reached by keyboard or screen reader meanwhile.
+  const rootRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeRef.current?.focus({ preventScroll: true });
-    return () => prev?.focus({ preventScroll: true });
+    const phone = window.matchMedia("(max-width: 639.9px)");
+    const behind = [...(rootRef.current?.parentElement?.children ?? [])].filter((el) => el !== rootRef.current) as HTMLElement[];
+    const cover = () => behind.forEach((el) => (el.inert = phone.matches));
+    cover();
+    phone.addEventListener("change", cover);
+    return () => {
+      phone.removeEventListener("change", cover);
+      behind.forEach((el) => (el.inert = false));
+      prev?.focus({ preventScroll: true });
+    };
   }, []);
 
   const wsOk = feed.ws === "open";
 
   return (
     <aside
+      ref={rootRef}
       role="dialog"
       aria-modal="false"
       aria-labelledby="drawer-title"
       data-testid="contract-drawer"
       className="drawer-enter fixed inset-0 z-40 flex flex-col bg-panel sm:left-auto sm:top-[44px] sm:w-[520px] sm:border-l sm:border-line"
     >
-      <header className="relative flex h-[44px] shrink-0 items-center gap-2 border-b border-line px-2 sm:px-3">
+      {/* Swiping over the bar must not scroll the boards behind it. */}
+      <header className="relative flex h-[44px] shrink-0 touch-none items-center gap-2 border-b border-line px-2 sm:px-3">
         <h2 id="drawer-title" className="num truncate text-[13px] font-semibold" data-testid="drawer-symbol">
           {symbol.replace(/_USDT$/, "")}
           <span className="hidden font-normal text-fg-3 min-[360px]:inline">_USDT</span>
@@ -527,8 +539,6 @@ function InspectorBody({
   );
   const tfCandles =
     tf === "1m" ? feed.min1 : tf === "10s" ? feed.sec10 : tf === "1s" ? feed.sec1 : (tfData.series?.candles ?? EMPTY_CANDLES);
-  // Rolling 15m window + session tape, each event once (the two overlap). Stable between flushes.
-  const liqEvents = useMemo(() => mergeLiqEvents(liqs.windowEvents, liqs.tape), [liqs.windowEvents, liqs.tape]);
 
   // Flow bias + formation: math runs on its own 250ms cadence, never inside a frame or a render.
   // Both follow the selected timeframe.
@@ -543,7 +553,7 @@ function InspectorBody({
     shortLiqUsd15m: liqs.shortLiqUsd15m,
     longLiqUsd15m: liqs.longLiqUsd15m,
     liqVwap15m: liqs.liqVwap15m,
-    liqEvents,
+    liqEvents: liqs.history,
   });
   const allAlerts = usePriceAlerts();
   const alerts = useMemo(() => allAlerts.filter((a) => a.symbol === symbol), [allAlerts, symbol]);
@@ -554,8 +564,8 @@ function InspectorBody({
     () => makePriceFormatter(feed.ticker?.lastPrice ?? 0, feed.detail?.priceScale ?? null),
     [feed.ticker?.lastPrice, feed.detail?.priceScale],
   );
-  // The LIQ bias component is "live" once any liquidation source is connected.
-  const liqReady = liqs.enabled.some((id) => liqs.status[id] === "open");
+  // The LIQ bias component is "live" once any liquidation source is connected, or if none is going to be.
+  const liqReady = liqs.enabled.some((id) => liqs.status[id] === "open") || liqs.enabled.every((id) => liqs.status[id] === "closed");
 
   return (
     <>
@@ -589,10 +599,13 @@ function InspectorBody({
           bgPrice={bgPrice}
           smooth={smooth}
           liqOverlay={liqOverlay}
-          liquidations={liqEvents}
+          liquidations={liqs.history}
           live={live}
           alerts={alerts}
-          onAddAlert={(price, text) => addAlert(symbol, price, text, live.live().price)}
+          onAddAlert={(price, text) => {
+            const now = live.live();
+            addAlert(symbol, price, text, now.price, now.priceAt);
+          }}
           emptyLabel={
             feed.status === "loading"
               ? `Loading ${symbol}…`
@@ -605,23 +618,7 @@ function InspectorBody({
                   : "Waiting for trades…"
           }
         />
-        {alerts.length > 0 && (
-          <div className="num mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]" data-testid="price-alerts">
-            <span className="text-[9.5px] uppercase tracking-wider text-fg-3">{allAlerts.length >= MAX_ALERTS ? `Alerts (${MAX_ALERTS} max)` : "Alerts"}</span>
-            {alerts.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                onClick={() => removeAlert(a.id)}
-                aria-label={`Delete the alert at ${a.text}`}
-                title="Delete this alert"
-                className="inline-flex h-6 items-center gap-1.5 rounded-[3px] border border-line px-2 text-alert hover:border-line-strong hover:bg-row-hover"
-              >
-                {a.text} <span aria-hidden className="text-fg-2">×</span>
-              </button>
-            ))}
-          </div>
-        )}
+        <AlertChips symbol={symbol} all={allAlerts} />
       </div>
 
       {/* Liquidations */}
@@ -629,6 +626,56 @@ function InspectorBody({
         <LiquidationsPanel snap={liqs} onOpenSources={() => openSettings("drawer-settings", "sources")} />
       </div>
     </>
+  );
+}
+
+/** This coin's alerts, and on request (or at the limit, to make room) those of other coins. A click deletes one. */
+function AlertChips({ symbol, all }: { symbol: string; all: readonly PriceAlert[] }) {
+  const [others, setOthers] = useState(false);
+  if (all.length === 0) return null;
+  const full = all.length >= MAX_ALERTS;
+  const elsewhere = all.filter((a) => a.symbol !== symbol);
+  const remove = (id: string, row: HTMLElement | null) => {
+    removeAlert(id);
+    // The focused chip is gone: keep the keyboard on the next one, or on the chart.
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return;
+      const next = (row?.isConnected && row.querySelector("button")) || document.querySelector<HTMLElement>("canvas[data-chart-timeframe]");
+      next?.focus({ preventScroll: true });
+    });
+  };
+  const chip = "inline-flex h-6 items-center gap-1.5 rounded-[3px] border border-line px-2 hover:border-line-strong hover:bg-row-hover";
+  const chips = (list: readonly PriceAlert[]) =>
+    list.map((a) => {
+      const coin = a.symbol === symbol ? "" : a.symbol.replace(/_USDT$/, "");
+      return (
+        <button
+          key={a.id}
+          type="button"
+          onClick={(e) => remove(a.id, e.currentTarget.parentElement)}
+          aria-label={`Delete the ${coin && `${coin} `}alert at ${a.text}`}
+          title="Delete this alert"
+          className={cx(chip, "text-alert")}
+        >
+          {coin && <span className="text-fg">{coin}</span>}
+          {a.text}{" "}
+          <span aria-hidden className="text-fg-2">
+            ×
+          </span>
+        </button>
+      );
+    });
+  return (
+    <div className="num mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]" data-testid="price-alerts">
+      <span className="text-[9.5px] uppercase tracking-wider text-fg-3">{full ? `Alerts: ${MAX_ALERTS} max, delete one to add another` : "Alerts"}</span>
+      {chips(all.filter((a) => a.symbol === symbol))}
+      {elsewhere.length > 0 && !full && (
+        <button type="button" aria-expanded={others} onClick={() => setOthers(!others)} className={cx(chip, "text-fg-2")} data-testid="alerts-elsewhere">
+          {others ? "Hide other coins" : `${elsewhere.length} on other coins`}
+        </button>
+      )}
+      {(others || full) && chips(elsewhere)}
+    </div>
   );
 }
 
@@ -757,13 +804,13 @@ function FormationStrip({
       data-direction={f?.direction ?? ""}
       data-confidence={f?.confidence ?? ""}
       data-broke-out={f?.brokeOut ?? ""}
-      data-target-pct={f ? f.targetPct.toFixed(2) : ""}
+      data-target-pct={f?.estimate ? f.targetPct.toFixed(2) : ""}
       className="num flex h-[28px] items-center gap-x-3 overflow-hidden whitespace-nowrap border-b border-line px-2 font-mono text-[11px] tabular-nums sm:px-3"
       title={
         f?.brokeOut
           ? `${f.pattern} on ${tfLabel(tf)}: price has left the pattern ${f.brokeOut === "UP" ? "upwards" : "downwards"}.`
           : f
-          ? `${f.pattern} on ${tfLabel(tf)} (${f.classical.toLowerCase()} pattern; flow bias sets the side when |net| ≥ 5). Trigger ${format(f.trigger)}, target ${format(f.target)}, invalid ${format(f.invalid)}.`
+          ? `${f.pattern} on ${tfLabel(tf)} (${f.classical.toLowerCase()} pattern; flow bias sets the side when |net| ≥ 5). ${f.estimate ? `Trigger ${format(f.trigger)}, target ${format(f.target)}, invalid ${format(f.invalid)}.` : "Too volatile for a sensible target."}`
           : undefined
       }
     >
@@ -782,15 +829,18 @@ function FormationStrip({
             {f.pattern} · {f.confidence}
           </span>
           <span className={cx("shrink-0 font-semibold", bull ? "text-gain" : "text-loss")} data-testid="formation-est">
-            EST {bull ? "BULL" : "BEAR"} {f.targetPct >= 0 ? "+" : ""}
-            {f.targetPct.toFixed(2)}%
+            EST {bull ? "BULL" : "BEAR"} {f.estimate && fmtPct(f.targetPct)}
           </span>
-          <span className="ml-auto hidden shrink-0 text-fg-3 min-[380px]:inline">
-            TRG <span className="text-fg">{format(f.trigger)}</span>
-          </span>
-          <span className="shrink-0 text-fg-3">
-            TGT <span className="text-fg">{format(f.target)}</span>
-          </span>
+          {f.estimate && (
+            <>
+              <span className="ml-auto hidden shrink-0 text-fg-3 min-[380px]:inline">
+                TRG <span className="text-fg">{format(f.trigger)}</span>
+              </span>
+              <span className="shrink-0 text-fg-3">
+                TGT <span className="text-fg">{format(f.target)}</span>
+              </span>
+            </>
+          )}
         </>
       ) : (
         <span className="text-fg-3" data-testid="formation-none">

@@ -118,7 +118,7 @@ export async function fetchKline(symbol: string, limit: number, signal: AbortSig
 /** Ticker rows with a canonical symbol and finite, positive numbers (anything else is dropped). */
 function validTickers(raw: unknown): RawTickerFull[] {
   if (!Array.isArray(raw)) throw new MexcError("MEXC returned an unexpected ticker payload", null);
-  return raw.filter(
+  const rows = raw.filter(
     (t): t is RawTickerFull =>
       typeof t === "object" &&
       t !== null &&
@@ -129,6 +129,8 @@ function validTickers(raw: unknown): RawTickerFull[] {
       t.amount24 >= 0 &&
       Number.isFinite(t.volume24 ?? 0),
   );
+  if (!rows.length) throw new MexcError("MEXC returned no usable tickers", null); // so the fallbacks run
+  return rows;
 }
 
 /** Every contract's 24h figures and last price, in one request. */
@@ -165,7 +167,7 @@ interface RawContractInfo {
 
 const num = (v: unknown, fallback = 0): number => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
 
-/** getJson with one short retry for transient failures. A definitive "not found" is never retried. */
+/** getJson with one short retry for transient failures. A definitive "not found" or a timeout is never retried. */
 async function getJsonRetry<T>(url: string, timeoutMs: number): Promise<T> {
   // Candles share one paced queue, in which an opened coin goes first.
   const slot = () => (url.includes("/kline/") ? mexcKlinePacer.take(0) : undefined);
@@ -175,7 +177,8 @@ async function getJsonRetry<T>(url: string, timeoutMs: number): Promise<T> {
   } catch (e) {
     // A definitive "not found" and an HTTP 403/451 block are never retried: fail over instead.
     if (e instanceof MexcError && e.notFound) throw e;
-    if (e instanceof UpstreamError && (e.httpStatus === 403 || e.httpStatus === 451)) throw e;
+    // Neither is a timeout: a second one would take longer than the page waits.
+    if (e instanceof UpstreamError && (e.kind === "timeout" || e.httpStatus === 403 || e.httpStatus === 451)) throw e;
     if (isRateLimited(e)) mexcKlinePacer.backOff(500);
     await new Promise((r) => setTimeout(r, 300));
     await slot();

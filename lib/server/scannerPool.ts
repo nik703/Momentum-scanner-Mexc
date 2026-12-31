@@ -60,7 +60,7 @@ export async function buildScanner(): Promise<ScannerBuild> {
   const symbols = top.map((t) => t.symbol);
   const signal = AbortSignal.timeout(REFRESH_BUDGET_MS);
   const jobs: Promise<unknown>[] = [pool.refresh(symbols, signal)];
-  if (pool.missing().length) {
+  if (pool.pending().length) {
     const bySymbol = new Map(top.map((t) => [t.symbol, t]));
     jobs.push(
       fillFromVenues(() => pool.missing(), (s) => bySymbol.get(s)?.lastPrice ?? null, 5, KLINE_LIMIT, signal, (row, bars, via) => {
@@ -74,7 +74,9 @@ export async function buildScanner(): Promise<ScannerBuild> {
       }),
     );
   }
-  const background = Promise.all(jobs);
+  const background = Promise.all(jobs).then(() => {
+    if (!signal.aborted) pool.giveUp();
+  });
   await pool.complete(WAIT_MS, background);
 
   const out: BootstrapSymbol[] = [];
@@ -90,7 +92,7 @@ export async function buildScanner(): Promise<ScannerBuild> {
   const failed = top.length - out.length;
   if (out.length < Math.min(20, top.length)) throw new Error(`only ${out.length}/${top.length} candle series`);
   return {
-    payload: { generatedAt: Date.now(), interval: "Min5", symbols: out, failed },
+    payload: { generatedAt: Date.now(), interval: "Min5", symbols: out, failed, pending: pool.pending().length },
     stats: [...[...via].map(([v, n]) => `${v} ${n}`), `missing ${failed}`].join(", "),
     background,
   };

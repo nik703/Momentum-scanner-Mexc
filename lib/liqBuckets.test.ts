@@ -1,17 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { gridPhase } from "./candles.ts";
-import { bucketLiquidations, mergeLiqEvents } from "./liqBuckets.ts";
+import { bucketLiquidations } from "./liqBuckets.ts";
 import type { LiqEvent } from "./liquidations.ts";
 import { TF_MS } from "./timeframes.ts";
 
 const ev = (id: string, ts: number, usd: number, side: "LONG" | "SHORT" = "LONG") => ({ id, ts, usd, side, price: 100 }) as LiqEvent;
-
-test("mergeLiqEvents keeps every event of both lists once", () => {
-  const [a, b, c] = [ev("a", 1, 10), ev("b", 2, 20), ev("c", 3, 30)];
-  assert.deepEqual(mergeLiqEvents([b, c], [c, b, a]).map((e) => e.id).sort(), ["a", "b", "c"]);
-  assert.deepEqual(mergeLiqEvents([], []), []);
-});
 
 test("weekly buckets open on Monday like the weekly candles", () => {
   const W = TF_MS["1w"];

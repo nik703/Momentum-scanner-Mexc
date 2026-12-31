@@ -75,3 +75,74 @@ test("another coin's candles never replace a confirmed contract's", () => {
   st.applyTickers([{ symbol: "A_USDT", lastPrice: 0.51 }]);
   assert.deepEqual(rows(st), {});
 });
+
+/** Runs with a clock the test sets, and stops the stores it made. */
+const withClock = (fn: (clock: { now: number }, make: () => ScannerStore) => void) => {
+  const made: ScannerStore[] = [];
+  const real = Date.now;
+  const clock = { now };
+  Date.now = () => clock.now;
+  try {
+    fn(clock, () => (made.push(new ScannerStore()), made[made.length - 1]));
+  } finally {
+    for (const st of made) st.stop();
+    Date.now = real;
+  }
+};
+const candles = (last: number, o: number[], a = 1_000) => ({ t: o.map((_, i) => last - (o.length - 1 - i) * 300_000), o, c: o, a: o.map(() => a) });
+
+test("after a long pause the old boards stay, marked with their time, until the next sync", () =>
+  withClock((clock, make) => {
+    const st = make();
+    let asked = 0;
+    st.onGap(() => asked++);
+    st.applyBootstrap({ ...pay(now, "MEXC"), symbols: [{ ...sym("A_USDT", 90, now), k: candles(t, [100, 100, 100, 100]) }] });
+    st.pause();
+    assert.equal(st.getSnapshot().rows[0].tf["15M"].move, -10);
+    clock.now = now + 20 * 60_000;
+    st.resume();
+    st.applyTickers([{ symbol: "A_USDT", lastPrice: 90.1, amount24: 900 }]); // ticks before the sync
+    const r = rows(st).A_USDT;
+    assert.equal(r.tf["15M"].move, -10, "not measured against invented candles");
+    assert.equal(st.getSnapshot().staleSince, now);
+    assert.equal(st.exportBoards(), null);
+    assert.equal(asked, 1);
+    const at = clock.now;
+    st.applyBootstrap({ ...pay(at, "MEXC"), symbols: [{ ...sym("A_USDT", 80, at), k: candles(Math.floor(at / 300_000) * 300_000, [100, 100, 100, 100]) }] });
+    assert.equal(rows(st).A_USDT.tf["15M"].move, -20);
+    assert.equal(st.getSnapshot().staleSince, null);
+  }));
+
+test("a fall of the 24h figure while the boards were paused isn't counted as turnover", () =>
+  withClock((clock, make) => {
+    const st = make();
+    st.applyBootstrap(pay(now, "MEXC", { ...sym("A_USDT", 10, now), amount24: 5_000_000 }));
+    st.applyTickers([{ symbol: "A_USDT", lastPrice: 10, amount24: 5_000_000 }]);
+    st.pause();
+    clock.now = now + 60_000;
+    st.applyBootstrap(pay(clock.now, "MEXC", { ...sym("A_USDT", 10, clock.now), amount24: 4_800_000 }));
+    st.resume();
+    assert.equal(rows(st).A_USDT.tf["15M"].turnover, 15);
+    assert.equal(rows(st).A_USDT.amount24, 4_800_000);
+  }));
+
+test("a device clock that is far off doesn't empty the boards", () =>
+  withClock((clock, make) => {
+    for (const off of [20 * 60_000, -20 * 60_000]) {
+      clock.now = now + off;
+      const st = make();
+      st.applyBootstrap({ ...pay(now, "MEXC"), symbols: [{ ...sym("A_USDT", 90, now), k: candles(t, [100, 100, 100, 100]) }] });
+      assert.equal(rows(st).A_USDT.tf["15M"].move, -10);
+      assert.equal(st.getSnapshot().staleSince, null);
+      }
+  }));
+
+test("contracts that arrive after a sync with gaps are marked as late", () => {
+  const st = new ScannerStore();
+  st.applyBootstrap({ ...pay(now, "MEXC", sym("A_USDT", 10, now)), failed: 1 });
+  assert.equal(st.getSnapshot().late.size, 0);
+  st.applyBootstrap(pay(now + 1, "MEXC", sym("A_USDT", 10, now), sym("B_USDT", 10, now)));
+  assert.deepEqual([...st.getSnapshot().late], ["B_USDT"]);
+  st.applyBootstrap(pay(now + 2, "MEXC", sym("A_USDT", 10, now), sym("B_USDT", 10, now), sym("C_USDT", 10, now)));
+  assert.equal(st.getSnapshot().late.size, 0);
+});
