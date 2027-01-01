@@ -52,8 +52,8 @@ interface Props {
 function VolumeFilter(p: Pick<Props, "minVolume" | "onMinVolume">) {
   return (
     <div className="flex items-center gap-1.5">
-      {/* The narrowest phones need the room for the filter toggles. */}
-      <span className="hidden whitespace-nowrap text-[10px] font-medium uppercase tracking-wider text-fg-3 min-[380px]:inline">24h Vol</span>
+      {/* Phones need the room, so the filters and toggles stay on one row. */}
+      <span className="hidden whitespace-nowrap text-[10px] font-medium uppercase tracking-wider text-fg-3 sm:inline">24h Vol</span>
       <SegmentedControl label="Minimum 24h volume" value={p.minVolume} onChange={p.onMinVolume} options={MIN_VOL_OPTS} mono />
     </div>
   );
