@@ -70,6 +70,16 @@ Search inside the page jumps to another coin. Closing always returns to the lead
 
 The flow bias and formations are rule-based estimates, not predictions.
 
+### Little extras
+
+Each has its own switch in the main page's settings, and is on at first.
+
+- **Seasonal themes:** snow from 1 December to 7 January, rabbits and eggs from a week before to a week after Easter Sunday, and pumpkins, a scythe and bats from 24 October to 7 November, by your device's date. Figures stand in the empty part of the title bars; what moves is faint, behind the text, and fades further behind numbers. It stands still if your device asks for less motion, and never shows on the coin page.
+- **Market mood:** a word in the status bar for how the typical coin is moving in the current window: `ASLEEP`, `CALM`, `HEATING UP`, `ON FIRE`, or `BLEEDING` when at least 70% of coins are falling in a moving market. The levels come from three weeks of past prices: roughly the quietest quarter of the time is asleep, the busiest tenth on fire.
+- **Big move shimmer:** a gold sweep over a row when its coin passes +10% in the current window. At most once per 15 minutes per coin.
+
+There is also a hidden look. Try tapping the logo.
+
 ### Price alerts
 
 An alert goes off the first time the coin's price reaches its level: a double ping three times, and a message that opens the coin when tapped. It is then deleted. Alerts show as dashed lines on the chart and in a list below it, where a tap deletes them. The same list shows how many you have on other coins, and opens to delete those too.
@@ -98,6 +108,7 @@ For starred coins, on the timeframes you pick in the main page's settings (15M, 
 | Leaderboard rows (20–50) | Leaderboards | 25 |
 | Coins from (exchanges) | Leaderboards | All |
 | Breakout alert timeframes | Leaderboards | None |
+| Seasonal themes, market mood, big move shimmer | Leaderboards | On |
 | Smoothing for 10S and 1S candles | Contract page | On |
 | Background price | Contract page | On |
 | EMA, SMA, Bollinger Bands, MACD | Indicators button | Off |
@@ -399,6 +410,8 @@ The live site counts page views with [Vercel Web Analytics](https://vercel.com/d
 | `lib/liqSources.ts`, `lib/liquidations.ts`, `lib/liquidationFeed.ts` | Liquidation connections, parsing and totals |
 | `app/manifest.ts`, `public/icons/`, `components/InstallSection.tsx`, `lib/install.ts` | The installable app |
 | `public/sw.js`, `public/offline.html` | Offline page; nothing else is cached |
+| `lib/season.ts`, `components/SeasonBackdrop.tsx`, `components/SeasonArt.tsx` | Seasonal themes |
+| `lib/mood.ts`, `lib/bigMoves.ts`, `hooks/useBigMoves.ts`, `components/FunSection.tsx` | Market mood, big move shimmer, and the switches |
 | `lib/backLayers.ts` | What the back button closes |
 | `lib/resume.ts` | Saving and restoring a session |
 | `lib/server/pacer.ts`, `lib/server/seriesPool.ts`, `lib/server/scannerPool.ts` | Paced MEXC requests and the stored leaderboard candles |

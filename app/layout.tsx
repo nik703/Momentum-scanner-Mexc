@@ -24,7 +24,7 @@ export const viewport: Viewport = {
 };
 
 // Applies the saved theme before first paint, so the page doesn't flash the wrong theme. Default is dark.
-const themeScript = `try{var t=localStorage.getItem("mx-theme");document.documentElement.setAttribute("data-theme",t==="light"?"light":"dark")}catch(e){}`;
+const themeScript = `try{var t=localStorage.getItem("mx-theme");document.documentElement.setAttribute("data-theme",t==="light"||t==="terminal"?t:"dark")}catch(e){}`;
 
 // Boards saved recently enough to resume: hide the server-rendered loading overlay before first paint.
 const resumeScript = `try{var a=Date.now()-Number(localStorage.getItem("${RESUME_AT_KEY}")||0);if(a>=0&&a<${RESUME_MAX_AGE_MS})document.documentElement.setAttribute("${RESUME_ATTR}","")}catch(e){}`;

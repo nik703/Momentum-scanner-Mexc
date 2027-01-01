@@ -6,6 +6,7 @@ import { coinName, coinVenue, MARKET_LABEL } from "@/lib/coinId";
 import { fmtPct, fmtPrice, fmtUsd } from "@/lib/format";
 import type { Timeframe } from "@/lib/types";
 import { applyVolSort, nextVolSort, type VolSortMode } from "@/lib/volSort";
+import { SeasonArt } from "./SeasonArt";
 import { StarButton } from "./StarButton";
 import { Badge, cx } from "./ui/primitives";
 
@@ -34,6 +35,8 @@ interface RowProps {
   /** 0..1 share of the largest |move| shown on this board, sets the magnitude bar width. */
   magnitude: number;
   selected: boolean;
+  /** Just passed a big move: one gold sweep. */
+  sweep: boolean;
   onSelectContract: (symbol: string) => void;
 }
 
@@ -44,7 +47,7 @@ interface RowProps {
  * copy action live in the drawer header.
  */
 const Row = memo(
-  function Row({ row, side, isNew, magnitude, selected, onSelectContract }: RowProps) {
+  function Row({ row, side, isNew, magnitude, selected, sweep, onSelectContract }: RowProps) {
     const vol = row.volChange;
     const volTone = vol === null ? "text-fg-3" : vol >= 100 ? "text-alert" : vol >= 0 ? "text-fg" : "text-fg-2";
     const base = coinName(row.symbol);
@@ -76,6 +79,12 @@ const Row = memo(
             aria-hidden
             className={cx("pointer-events-none absolute inset-0", row.tickDir > 0 ? "flash-gain" : "flash-loss")}
           />
+        )}
+
+        {sweep && (
+          <span aria-hidden data-testid="sweep" className="pointer-events-none absolute inset-0 overflow-hidden">
+            <span className="sweep absolute inset-y-0 left-0 w-1/4 bg-gold" />
+          </span>
         )}
 
         <StarButton symbol={row.symbol} className="absolute left-0 top-0 h-full w-7 sm:w-8" />
@@ -135,6 +144,7 @@ const Row = memo(
   (a, b) =>
     a.isNew === b.isNew &&
     a.selected === b.selected &&
+    a.sweep === b.sweep &&
     a.onSelectContract === b.onSelectContract &&
     a.side === b.side &&
     a.magnitude === b.magnitude &&
@@ -170,6 +180,7 @@ export function LeaderboardTable({
   onSelectContract,
   paused = false,
   emptyNote,
+  sweeps,
   className,
 }: {
   title: string;
@@ -187,6 +198,8 @@ export function LeaderboardTable({
   paused?: boolean;
   /** Shown instead of "no matches" while a filter is still waiting for its data. */
   emptyNote?: string;
+  /** Coins to sweep now. */
+  sweeps: ReadonlySet<string>;
   className?: string;
 }) {
   const headId = `${side}-board-title`;
@@ -202,7 +215,7 @@ export function LeaderboardTable({
       {/* Sticks under the 44px top bar. The section can't use overflow-hidden, or sticky stops working. */}
       <div className="sticky top-[44px] z-10 rounded-t-[3px] bg-panel">
         <div className="flex h-8 items-center justify-between border-b border-line px-2 sm:px-3">
-          <h2 id={headId} className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wide">
+          <h2 id={headId} className="flex shrink-0 items-center gap-2 text-[12px] font-semibold uppercase tracking-wide">
             <span aria-hidden className={cx("h-2 w-[3px]", side === "gain" ? "bg-gain" : side === "loss" ? "bg-loss" : "bg-gold")} />
             {title}
             <Badge>{timeframe}</Badge>
@@ -212,7 +225,8 @@ export function LeaderboardTable({
               </Badge>
             )}
           </h2>
-          <span className="num text-[11px] text-fg-3">
+          {side !== "watch" && <SeasonArt board={side} />}
+          <span className="num shrink-0 text-[11px] text-fg-3">
             {side === "watch" ? rows.length : `${rows.length}/${totalRanked}`}
           </span>
         </div>
@@ -273,6 +287,7 @@ export function LeaderboardTable({
                   isNew={exp !== undefined && exp > now}
                   magnitude={maxAbs > 0 ? Math.round((Math.abs(r.move ?? 0) / maxAbs) * 50) / 50 : 0}
                   selected={r.symbol === selectedSymbol}
+                  sweep={sweeps.has(r.symbol)}
                   onSelectContract={onSelectContract}
                 />
               </Fragment>

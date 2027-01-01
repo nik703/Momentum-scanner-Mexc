@@ -37,6 +37,8 @@
   --bias-price-pos: #06b6d4;
   --bias-price-neg: #f97316;
   color-scheme: dark;
+  --art-snow: #dfe8f2;
+  --art-rabbit: #d8cfc4;
 }
 
 [data-theme="light"] {
@@ -67,6 +69,39 @@
   --bias-price-pos: #0891b2;
   --bias-price-neg: #ea580c;
   color-scheme: light;
+  --art-snow: #b9cbe0;
+  --art-rabbit: #c3b6a8;
+}
+
+/* Hidden theme: five taps on the logo. Losers are amber, so green never means both. */
+[data-theme="terminal"] {
+  --canvas: #020602;
+  --panel: #040a04;
+  --row-hover: #0a1c0d;
+  --line: #0f3a17;
+  --line-strong: #1b5a29;
+  --fg: #7dff9a;
+  --fg-2: #3fc463;
+  --fg-3: #248a40;
+  --gain: #39ff6a;
+  --gain-tint: #39ff6a1c;
+  --loss: #ffb000;
+  --loss-tint: #ffb0001c;
+  --alert: #d8ff5a;
+  --alert-tint: #d8ff5a1f;
+  --ring: #3fc463;
+  --vol-fill: rgba(63, 196, 99, 0.26);
+}
+[data-theme="terminal"] body { font-family: var(--font-mono), var(--font-geist-mono), monospace; }
+/* Faint scan lines: flat stripes over everything, in the way of nothing. */
+[data-theme="terminal"] body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  pointer-events: none;
+  opacity: 0.022;
+  background: repeating-linear-gradient(#39ff6a 0 1px, transparent 1px 3px);
 }
 
 @theme inline {
@@ -162,6 +197,13 @@ label,
 .flash-gain-alt { animation: flash-gain-alt 600ms ease-out both; }
 .flash-loss-alt { animation: flash-loss-alt 600ms ease-out both; }
 
+/* A coin passing a big move: one gold bar crosses its row. */
+@keyframes sweep {
+  from { transform: translateX(-110%) skewX(-20deg); opacity: 0.38; }
+  to { transform: translateX(420%) skewX(-20deg); opacity: 0.12; }
+}
+.sweep { animation: sweep 1.2s ease-in-out both; }
+
 @keyframes blink {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.3; }
@@ -170,6 +212,7 @@ label,
 
 @media (prefers-reduced-motion: reduce) {
   .flash-gain, .flash-loss, .flash-gain-alt, .flash-loss-alt, .blink { animation: none; }
+  .sweep { display: none; }
 }
 
 input[type="search"]::-webkit-search-cancel-button { display: none; }

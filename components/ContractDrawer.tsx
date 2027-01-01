@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
-  THEMES,
+  themeOptions,
   useBgPriceSetting,
   useChartTimeframe,
   useChartFormationsSetting,
@@ -310,7 +310,7 @@ function DrawerSettings() {
           label="Theme"
           value={theme}
           onChange={setTheme}
-          options={THEMES.map((t) => ({ value: t, label: t === "dark" ? "Dark" : "Light" }))}
+          options={themeOptions(theme)}
           compact
         />
       </SettingsRow>

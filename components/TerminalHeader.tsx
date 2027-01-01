@@ -1,10 +1,12 @@
 "use client";
 
+import { useRef, type MouseEvent } from "react";
 import { TIMEFRAMES, type Timeframe } from "@/lib/types";
 import { InstallSection } from "./InstallSection";
+import { FunSection } from "./FunSection";
 import { LoadingLine } from "./LoadingLine";
 import { ContractLookup } from "./ContractLookup";
-import { THEMES, type Theme } from "@/hooks/useAppSettings";
+import { themeOptions, type Theme } from "@/hooks/useAppSettings";
 import type { Market } from "@/lib/coinId";
 import { BreakoutAlertsControl, MarketsSection } from "./MarketsSection";
 import { DataSourcesSection, LeaderboardRowsControl, SettingsAction, SettingsDivider, SettingsPopover, SettingsRow, VolumeControl } from "./SettingsPopover";
@@ -103,11 +105,24 @@ function FilterToggles(p: Pick<Props, "positiveVolOnly" | "onPositiveVolOnly" | 
   );
 }
 
+const SECRET_TAPS = 5;
+const SECRET_TAP_GAP_MS = 600;
+
 export function TerminalHeader(p: Props) {
+  const taps = useRef({ n: 0, at: 0 });
+  const onLogoTap = (e: MouseEvent) => {
+    const t = taps.current;
+    t.n = e.timeStamp - t.at < SECRET_TAP_GAP_MS ? t.n + 1 : 1;
+    t.at = e.timeStamp;
+    if (t.n < SECRET_TAPS) return;
+    t.n = 0;
+    p.onTheme(p.theme === "terminal" ? "dark" : "terminal");
+  };
   return (
     <>
       <header className="sticky top-0 z-30 flex h-[44px] sm:z-50 items-center gap-2 border-b border-line bg-panel px-2 sm:gap-3 sm:px-3">
-        <div className="flex shrink-0 items-center gap-2">
+        {/* Five quick taps switch to the terminal look and back. Not announced: it's a secret. */}
+        <div className="-my-2 -ml-2 flex shrink-0 select-none items-center gap-2 py-2 pl-2" data-testid="logo" onClick={onLogoTap}>
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden className="text-gain">
             <path d="M2 11.5l3.5-3.5 2.5 2.5L14 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" />
           </svg>
@@ -156,7 +171,7 @@ export function TerminalHeader(p: Props) {
                 label="Theme"
                 value={p.theme}
                 onChange={p.onTheme}
-                options={THEMES.map((t) => ({ value: t, label: t === "dark" ? "Dark" : "Light" }))}
+                options={themeOptions(p.theme)}
                 compact
               />
             </SettingsRow>
@@ -174,6 +189,8 @@ export function TerminalHeader(p: Props) {
             <MarketsSection down={p.down} />
             <SettingsDivider />
             <LeaderboardRowsControl />
+            <SettingsDivider />
+            <FunSection />
             <SettingsDivider />
             <DataSourcesSection testIdPrefix="main-src" />
             <InstallSection />

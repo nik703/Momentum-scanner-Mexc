@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useScanner } from "@/hooks/useScanner";
-import { migrateLegacyAudio, migrateLegacyLeaderboardLimit, useAudioVolume, useBreakoutTfs, useLeaderboardLimit, useMarkets } from "@/hooks/useAppSettings";
+import { migrateLegacyAudio, migrateLegacyLeaderboardLimit, useAudioVolume, useBreakoutTfs, useBigMoveSweep, useLeaderboardLimit, useMarketMood, useMarkets, useThemeSetting } from "@/hooks/useAppSettings";
 import { prefetchUniverse, universeItem } from "@/hooks/useContractUniverse";
 import type { ContractSeed } from "@/lib/contractFeed";
 import { useLeaderboardAlerts } from "@/hooks/useLeaderboardAlerts";
+import { useBigMoves } from "@/hooks/useBigMoves";
 import { useBreakoutAlerts } from "@/hooks/useBreakoutAlerts";
 import { useWatchExtras } from "@/hooks/useWatchExtras";
 import { useWatchlist } from "@/hooks/useWatchlist";
@@ -14,12 +15,14 @@ import { coinName, marketsPath } from "@/lib/coinId";
 import { usePriceAlertWatch } from "@/hooks/usePriceAlerts";
 import { usePersistentState } from "@/hooks/usePersistentState";
 import { isAudioUnlocked, onAudioState, playLeaderboardPing, unlockAudio } from "@/lib/audio";
+import { marketMood, type Mood } from "@/lib/mood";
 import { loadCoin, onLeave, saveCoin } from "@/lib/resume";
 import { symbolMatcher } from "@/lib/symbol";
 import { TIMEFRAMES, type ScannerRow, type Timeframe } from "@/lib/types";
 import { ContractDrawer } from "./ContractDrawer";
 import { LeaderboardTable, type BoardRow } from "./LeaderboardTable";
 import { PriceAlertBanner, type FiredAlert } from "./PriceAlertBanner";
+import { SeasonBackdrop } from "./SeasonBackdrop";
 import { StartupOverlay } from "./StartupOverlay";
 import { StatusBar } from "./StatusBar";
 import {
@@ -37,7 +40,10 @@ const VOL_HOLD_PCT = -10;
 const MIN_VOL_HOLD = 0.9;
 const ZERO_HOLD_PCT = 0.05;
 const NO_BADGES: ReadonlyMap<string, number> = new Map();
-const THEMES = ["dark", "light"] as const satisfies readonly Theme[];
+/** The browser or phone bar around the app. */
+const BAR_COLOR: Record<Theme, string> = { dark: "#090B0E", light: "#F4F6F8", terminal: "#020602" };
+/** The market mood is read this often, so the word doesn't flicker. */
+const MOOD_MS = 10_000;
 // One-time: carry an explicit old "Ping: OFF" over to a muted volume. Runs at module load, before
 // any component reads the persisted volume.
 if (typeof window !== "undefined") {
@@ -69,7 +75,7 @@ export function Scanner() {
   const { starred } = useWatchlist();
   const { chosen: markets } = useMarkets();
   const [limit] = useLeaderboardLimit();
-  const [theme, setTheme] = usePersistentState<Theme>("mx-theme", "dark", THEMES);
+  const [theme, setTheme] = useThemeSetting();
   const { volume, auditionVolume } = useAudioVolume();
   const [query, setQuery] = useState("");
   const [inspect, setInspect] = useState<string | null>(null);
@@ -113,6 +119,13 @@ export function Scanner() {
   if (!inspect && frozen) setFrozen(null);
   const board: BoardInputs = frozen ?? current;
 
+  const [sweepOn] = useBigMoveSweep();
+  const sweeps = useBigMoves(board.rows, board.tf, sweepOn && !inspect && !board.stale);
+  const [moodOn] = useMarketMood();
+  const [mood, setMood] = useState<{ key: string; value: Mood | null }>({ key: "", value: null });
+  const moodKey = `${board.tf}|${board.stale}|${board.rows.length > 0}|${Math.floor(snap.flushedAt / MOOD_MS)}`;
+  if (mood.key !== moodKey) setMood({ key: moodKey, value: board.stale ? null : marketMood(board.rows, board.tf) });
+
   // ---- watchlist: every starred coin, whatever the filters say ----
   const watching = watch === "1";
   const onBoards = useMemo(() => new Set(board.rows.map((r) => r.symbol)), [board.rows]);
@@ -150,7 +163,7 @@ export function Scanner() {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
   useEffect(() => {
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "light" ? "#F4F6F8" : "#090B0E");
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", BAR_COLOR[theme]);
   }, [theme]);
   const toggleTheme = useCallback(() => setTheme(theme === "dark" ? "light" : "dark"), [theme, setTheme]);
 
@@ -304,6 +317,7 @@ export function Scanner() {
 
   return (
     <>
+      <SeasonBackdrop active={!loading && !inspect} />
       <div className="flex min-h-screen flex-col" data-leaderboard-muted={inspect ? "true" : "false"}>
         <TerminalHeader
           timeframe={tf}
@@ -350,6 +364,7 @@ export function Scanner() {
               emptyNote="Tap the star on a coin to add it here."
               selectedSymbol={inspect}
               onSelectContract={setInspect}
+              sweeps={sweeps}
               className="lg:col-span-2"
             />
           )}
@@ -366,6 +381,7 @@ export function Scanner() {
             emptyNote={emptyNote}
             selectedSymbol={inspect}
             onSelectContract={setInspect}
+            sweeps={sweeps}
           />
           <LeaderboardTable
             title="Top Losers"
@@ -380,11 +396,13 @@ export function Scanner() {
             emptyNote={emptyNote}
             selectedSymbol={inspect}
             onSelectContract={setInspect}
+            sweeps={sweeps}
           />
         </main>
 
         <StatusBar
           focusSymbol={inspect}
+          mood={moodOn ? mood.value : null}
           status={snap.status}
           tracked={snap.tracked}
           lastTickAt={snap.lastTickAt}

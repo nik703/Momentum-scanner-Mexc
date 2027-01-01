@@ -13,8 +13,11 @@ import { usePersistentRaw, usePersistentState } from "./usePersistentState";
  * Every user-facing toggle, persisted in localStorage. They are shared stores, so the main-page
  * cog, the drawer cog and the chart all see the same value instantly.
  */
-export const THEMES = ["dark", "light"] as const;
+export const THEMES = ["dark", "light", "terminal"] as const;
 export type Theme = (typeof THEMES)[number];
+const THEME_LABEL: Record<Theme, string> = { dark: "Dark", light: "Light", terminal: "Terminal" };
+/** Choices for the settings. The terminal look is a secret: only listed while it is on. */
+export const themeOptions = (now: Theme) => THEMES.filter((t) => t !== "terminal" || now === t).map((t) => ({ value: t, label: THEME_LABEL[t] }));
 const BOOL = ["true", "false"] as const;
 
 export function useThemeSetting() {
@@ -140,6 +143,11 @@ export const useBgPriceSetting = () => useBoolSetting("mexc_chart_bg_price", tru
 /** Detected chart formation (rails, pivots, breakout projection) drawn on the canvas. Default ON. */
 export const CHART_FORMATIONS_KEY = "mexc_chart_formations";
 export const useChartFormationsSetting = () => useBoolSetting(CHART_FORMATIONS_KEY, true);
+
+/** Small extras on the main page. Default ON. */
+export const useSeasonalThemes = () => useBoolSetting("mexc_seasonal", true);
+export const useMarketMood = () => useBoolSetting("mexc_mood", true);
+export const useBigMoveSweep = () => useBoolSetting("mexc_big_move", true);
 
 /** MACD strip under the volume bars, with divergences. Default OFF. */
 export const useMacdSetting = () => useBoolSetting("mexc_chart_macd", false);
