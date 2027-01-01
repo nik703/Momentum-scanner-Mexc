@@ -10,6 +10,8 @@ import { safeJsonParse } from "./sanitize.ts";
  *     focus = SYMBOL  -> single-coin mode:  sub.ticker + sub.kline(Min1) + sub.deal for SYMBOL,
  *     Coins with a price alert (`setWatch`) that these don't cover get sub.deal, so short wicks
  *     count too, and in single-coin mode sub.ticker.
+ *     While the search list is in use (`setSearch`): sub.tickers in either mode, and sub.deal for
+ *     the coins it shows.
  *   On every (re)connect the whole registry is re-sent, so the active mode survives drops.
  * - Mode changes are diffed: unsub frames for channels being dropped are always sent BEFORE sub
  *   frames for new ones (unsub.tickers -> sub.ticker/kline/deal; unsub prev -> sub next).
@@ -57,6 +59,16 @@ export function watchChannels(symbols: readonly string[], focus: string | null):
     });
 }
 
+/** What the search list needs: every ticker, and the trades of the coins it shows. */
+export function searchChannels(symbols: readonly string[]): ChannelSpec[] {
+  return [...tickersChannels(), ...symbols.map((s) => focusChannels(s)[2])];
+}
+
+/** One of each: the same channel may be wanted for more than one reason. */
+export function uniqueChannels(all: readonly ChannelSpec[]): ChannelSpec[] {
+  return [...new Map(all.map((c) => [c.key, c])).values()];
+}
+
 /** Frames to move from one channel set to another: every unsub first, then every sub. */
 export function diffChannels(prev: readonly ChannelSpec[], next: readonly ChannelSpec[]): string[] {
   const nextKeys = new Set(next.map((c) => c.key));
@@ -76,6 +88,7 @@ class MexcMultiplexer {
   private focus: string | null | undefined = undefined; // undefined = not started
   private base: ChannelSpec[] = [];
   private watch: readonly string[] = [];
+  private search: readonly string[] | null = null;
   private listeners = new Set<Listener>();
   private statusListeners = new Set<(s: SocketStatus) => void>();
   private connectedListeners = new Set<(reconnect: boolean) => void>();
@@ -93,6 +106,12 @@ class MexcMultiplexer {
   /** Coins with a price alert: every trade of theirs keeps coming, whatever is open. */
   setWatch(symbols: readonly string[]): void {
     this.watch = symbols;
+    if (this.focus !== undefined) this.apply();
+  }
+
+  /** Coins in the search list while it is in use, null when it isn't. */
+  setSearch(symbols: readonly string[] | null): void {
+    this.search = symbols;
     if (this.focus !== undefined) this.apply();
   }
 
@@ -140,7 +159,11 @@ class MexcMultiplexer {
   }
 
   private apply() {
-    const next = [...this.base, ...watchChannels(this.watch, this.focus ?? null)];
+    const next = uniqueChannels([
+      ...this.base,
+      ...watchChannels(this.watch, this.focus ?? null),
+      ...(this.search ? searchChannels(this.search) : []),
+    ]);
     const frames = diffChannels(this.registry, next);
     this.registry = next;
     this.ensureSocket();

@@ -23,7 +23,7 @@ Top Gainers and Top Losers cover the 150 MEXC contracts with the highest 24h tur
 | **FORM** | Shows only contracts inside a [chart formation](#chart-formations) on the current window that hasn't broken out. |
 | **+VOL %** | Hides contracts whose volume % is negative on the current window, then re-ranks the rest. |
 | **Vol % column header** | Sorts the rows shown in that table by volume change: highest first, lowest first, then back to price move. Rank numbers don't change. |
-| **Search** | Filters the boards as you type, and looks up any active MEXC contract, including those outside the top 150. Enter with no match tries the symbol as typed. |
+| **Search** | Filters the boards as you type, and looks up any active MEXC contract, including those outside the top 150. Enter with no match tries the symbol as typed. Prices in the list are live from MEXC; one that hasn't arrived yet is grey. |
 
 Tap a row or a search result to open the contract.
 
@@ -345,6 +345,7 @@ The live site counts page views with [Vercel Web Analytics](https://vercel.com/d
 | `lib/alerts.ts`, `hooks/useLeaderboardAlerts.ts`, `lib/audio.ts` | Top 10 alert rules and sounds |
 | `lib/contractFeed.ts`, `lib/candles.ts` | Live data for the open contract and candle building |
 | `lib/timeframes.ts`, `lib/tfCandles.ts` | Timeframes, exchange intervals and the candle cache |
+| `lib/searchPrices.ts`, `hooks/useSearchPrices.ts` | Live prices in the search list |
 | `lib/macd.ts` | MACD and divergences |
 | `lib/biasScore.ts`, `lib/formations.ts` | Flow bias and formation detection |
 | `lib/formationScan.ts`, `lib/server/formations.ts`, `hooks/useFormationHighlights.ts` | Formation filter and gold timeframe buttons |

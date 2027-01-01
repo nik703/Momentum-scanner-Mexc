@@ -113,7 +113,8 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean): S
     let hydrated = false;
 
     const offMsg = mexcSocket.addListener((m) => {
-      if (m.channel === "push.tickers" && Array.isArray(m.data)) store.applyTickers(m.data as WsTicker[]);
+      // In focus mode these only come for the search list; the paused boards must not take part of a minute.
+      if (m.channel === "push.tickers" && !focusedRef.current && Array.isArray(m.data)) store.applyTickers(m.data as WsTicker[]);
     });
     const offStatus = mexcSocket.onStatus((s) => {
       if (s === "open") everOpen = true;

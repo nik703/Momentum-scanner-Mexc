@@ -2,6 +2,7 @@
 
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { searchUniverse, useContractUniverse } from "@/hooks/useContractUniverse";
+import { useSearchPrices } from "@/hooks/useSearchPrices";
 import { fmtPct, fmtPrice, fmtUsd } from "@/lib/format";
 import { normalizeSymbol } from "@/lib/symbol";
 import { Kbd, cx } from "./ui/primitives";
@@ -40,6 +41,8 @@ export function ContractLookup({
   const [active, setActive] = useState(0);
 
   const results = useMemo(() => searchUniverse(uni.items, query), [uni.items, query]);
+  const symbols = useMemo(() => results.map((r) => r.symbol), [results]);
+  const live = useSearchPrices(open, symbols);
   const expanded = open && query.trim().length > 0;
   const activeIdx = Math.min(active, Math.max(0, results.length - 1));
 
@@ -143,7 +146,8 @@ export function ContractLookup({
             </li>
           ) : (
             results.map((r, i) => {
-              const chg = r.riseFallRate * 100;
+              const now = live.get(r.symbol); // until MEXC's first price arrives: the list's own, greyed out
+              const chg = (now?.riseFallRate ?? r.riseFallRate) * 100;
               return (
                 <li
                   key={r.symbol}
@@ -165,9 +169,11 @@ export function ContractLookup({
                   <span className="truncate font-medium text-fg">
                     {r.symbol.replace(/_USDT$/, "")}
                   </span>
-                  <span className="text-right">{fmtPrice(r.lastPrice)}</span>
-                  <span className={cx("text-right", chg >= 0 ? "text-gain" : "text-loss")}>{fmtPct(chg)}</span>
-                  <span className="text-right text-fg-3">{fmtUsd(r.amount24)}</span>
+                  <span data-live={now !== undefined} className={cx("text-right", !now && "text-fg-3")}>
+                    {fmtPrice(now?.price ?? r.lastPrice)}
+                  </span>
+                  <span className={cx("text-right", !now ? "text-fg-3" : chg >= 0 ? "text-gain" : "text-loss")}>{fmtPct(chg)}</span>
+                  <span className="text-right text-fg-3">{fmtUsd(now?.amount24 ?? r.amount24)}</span>
                 </li>
               );
             })
