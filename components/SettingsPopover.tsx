@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   clampLeaderboardLimit,
   LEADERBOARD_MAX,
@@ -10,6 +10,7 @@ import {
   useLeaderboardLimit,
 } from "@/hooks/useAppSettings";
 import { unlockAudio } from "@/lib/audio";
+import { openLayer } from "@/lib/backLayers";
 import { SOURCES, SOURCE_IDS, type SourceId } from "@/lib/liqSources";
 import { sourceStatusStore, type SourceStatus } from "@/lib/sourceStatus";
 import { cx } from "./ui/primitives";
@@ -87,6 +88,14 @@ export function SettingsPopover({
     el?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
   }, [open, focusSection]);
 
+  // Blur first: closing unmounts a focused field without a blur event, which would lose its edit.
+  const dismiss = useCallback(() => {
+    const el = document.activeElement;
+    if (el instanceof HTMLElement && panelRef.current?.contains(el)) el.blur();
+    setOpen(false);
+  }, []);
+  useEffect(() => (open ? openLayer(dismiss) : undefined), [open, dismiss]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -99,10 +108,7 @@ export function SettingsPopover({
     };
     const onPointer = (e: PointerEvent) => {
       if (!rootRef.current || !(e.target instanceof Node) || rootRef.current.contains(e.target)) return;
-      // Blur now: closing unmounts a focused field without a blur event, which would lose its edit.
-      const el = document.activeElement;
-      if (el instanceof HTMLElement && panelRef.current?.contains(el)) el.blur();
-      setOpen(false);
+      dismiss();
     };
     window.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", onPointer, true);
@@ -110,7 +116,7 @@ export function SettingsPopover({
       window.removeEventListener("keydown", onKey, true);
       document.removeEventListener("pointerdown", onPointer, true);
     };
-  }, [open]);
+  }, [open, dismiss]);
 
   return (
     <div ref={rootRef} className={cx("shrink-0", align === "right" && "relative")} data-testid={testId}>

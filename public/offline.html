@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#090B0E">
+<title>Momentum: offline</title>
+<style>
+:root { --bg: #090b0e; --fg: #f3f4f6; --fg2: #9ca3af; --line: #1f242d; --gain: #10b981 }
+:root.light { --bg: #f4f6f8; --fg: #111827; --fg2: #4b5563; --line: #d5dae1; --gain: #059669 }
+body { margin: 0; min-height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; box-sizing: border-box; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, sans-serif; text-align: center }
+h1 { margin: 0; font-size: 16px; font-weight: 600 }
+p { margin: 0; color: var(--fg2) }
+button { margin-top: 4px; height: 36px; padding: 0 16px; border: 1px solid var(--line); border-radius: 3px; background: none; color: var(--fg); font: inherit; cursor: pointer }
+</style>
+<script>
+try {
+  if (localStorage.getItem("mx-theme") === "light") {
+    document.documentElement.className = "light";
+    document.querySelector("meta[name=theme-color]").content = "#F4F6F8";
+  }
+} catch {}
+// Reloads once the site really answers: the browser can say "online" too early, or not at all.
+async function check() {
+  try {
+    if (!document.hidden && (await fetch("/manifest.webmanifest", { cache: "no-store" })).ok) location.reload();
+  } catch {}
+}
+setInterval(check, 4000);
+addEventListener("online", check);
+document.addEventListener("visibilitychange", check);
+</script>
+</head>
+<body>
+<svg viewBox="0 0 16 16" width="40" height="40" aria-hidden="true"><path d="M2 11.5l3.5-3.5 2.5 2.5L14 4.5" fill="none" stroke="var(--gain)" stroke-width="1.6"/></svg>
+<h1>You're offline</h1>
+<p>Live prices need a connection. This page reloads when you're back online.</p>
+<button type="button" onclick="location.reload()">Try again</button>
+</body>
+</html>

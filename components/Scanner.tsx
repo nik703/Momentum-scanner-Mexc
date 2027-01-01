@@ -9,6 +9,7 @@ import { useLeaderboardAlerts } from "@/hooks/useLeaderboardAlerts";
 import { useBreakoutAlerts } from "@/hooks/useBreakoutAlerts";
 import { useWatchExtras } from "@/hooks/useWatchExtras";
 import { useWatchlist } from "@/hooks/useWatchlist";
+import { openLayer } from "@/lib/backLayers";
 import { coinName, marketsPath } from "@/lib/coinId";
 import { usePriceAlertWatch } from "@/hooks/usePriceAlerts";
 import { usePersistentState } from "@/hooks/usePersistentState";
@@ -81,6 +82,13 @@ export function Scanner() {
   const openContract = useCallback((symbol: string) => {
     setQuery("");
     setInspect(symbol);
+  }, []);
+  // The phone's back button closes the coin. Switching coins keeps the one history entry.
+  const drawerOpen = inspect !== null;
+  useEffect(() => (drawerOpen ? openLayer(closeDrawer) : undefined), [drawerOpen, closeDrawer]);
+  // Shows the offline page when there is no connection (public/sw.js).
+  useEffect(() => {
+    if (process.env.NODE_ENV === "production") navigator.serviceWorker?.register("/sw.js", { updateViaCache: "none" }).catch(() => {});
   }, []);
   // Single-Coin Focus Mode while the drawer is open: see useScanner.
   const { store, snap, down, resyncing, formationsFailed, scanning } = useScanner(inspect, formOnly === "1", markets);

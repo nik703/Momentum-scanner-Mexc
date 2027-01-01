@@ -1,6 +1,7 @@
 "use client";
 
 import { TIMEFRAMES, type Timeframe } from "@/lib/types";
+import { InstallSection } from "./InstallSection";
 import { LoadingLine } from "./LoadingLine";
 import { ContractLookup } from "./ContractLookup";
 import { THEMES, type Theme } from "@/hooks/useAppSettings";
@@ -175,6 +176,7 @@ export function TerminalHeader(p: Props) {
             <LeaderboardRowsControl />
             <SettingsDivider />
             <DataSourcesSection testIdPrefix="main-src" />
+            <InstallSection />
           </SettingsPopover>
         </div>
         <LoadingLine

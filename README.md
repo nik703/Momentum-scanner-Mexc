@@ -105,6 +105,17 @@ For starred coins, on the timeframes you pick in the main page's settings (15M, 
 
 Settings are saved in the browser, and so are the leaderboard window, the filters and the chart timeframe (15M at first). One volume level controls the top 10 chime, price alerts and liquidation pings. Browsers block sound until you interact with the page; the status bar shows `AUDIO LOCKED` until then.
 
+### Install it as an app
+
+It installs as **Momentum**, with its own icon and no browser bar. Nothing to download from a store, and it updates itself with every deploy.
+
+- **Android and desktop (Chrome, Edge):** ⚙ on the main page → **Install app**. The row only shows when the browser can install it.
+- **iPhone and iPad:** tap Share, then **Add to Home Screen**.
+
+Android and desktop share the browser's saved settings, watchlist and alerts. Without a connection, a short offline page shows until you're back online. Alerts still only work while the app is open.
+
+The back button or gesture closes the open settings panel, then the open coin, and only then leaves the app. This works in the browser too.
+
 ### Loading and coming back
 
 On a first visit, a frosted cover with a progress bar sits over the leaderboards while they load, for 6 seconds at most. The top bar stays usable, so you can change settings or open a coin while the rest loads.
@@ -386,6 +397,9 @@ The live site counts page views with [Vercel Web Analytics](https://vercel.com/d
 | `lib/biasScore.ts`, `lib/formations.ts` | Flow bias and formation detection |
 | `lib/formationScan.ts`, `lib/server/formations.ts`, `hooks/useFormationHighlights.ts` | Formation filter and gold timeframe buttons |
 | `lib/liqSources.ts`, `lib/liquidations.ts`, `lib/liquidationFeed.ts` | Liquidation connections, parsing and totals |
+| `app/manifest.ts`, `public/icons/`, `components/InstallSection.tsx`, `lib/install.ts` | The installable app |
+| `public/sw.js`, `public/offline.html` | Offline page; nothing else is cached |
+| `lib/backLayers.ts` | What the back button closes |
 | `lib/resume.ts` | Saving and restoring a session |
 | `lib/server/pacer.ts`, `lib/server/seriesPool.ts`, `lib/server/scannerPool.ts` | Paced MEXC requests and the stored leaderboard candles |
 | `lib/server/`, `lib/contractHistory.ts`, `lib/clientContractFallback.ts` | Upstream requests and fallbacks |
