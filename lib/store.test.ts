@@ -115,11 +115,12 @@ test("after a long pause the old boards stay, marked with their time, until the 
 
 test("a fall of the 24h figure while the boards were paused isn't counted as turnover", () =>
   withClock((clock, make) => {
+    clock.now = t + 60_000; // the minute that passes stays within the candle
     const st = make();
-    st.applyBootstrap(pay(now, "MEXC", { ...sym("A_USDT", 10, now), amount24: 5_000_000 }));
+    st.applyBootstrap(pay(clock.now, "MEXC", { ...sym("A_USDT", 10, clock.now), amount24: 5_000_000 }));
     st.applyTickers([{ symbol: "A_USDT", lastPrice: 10, amount24: 5_000_000 }]);
     st.pause();
-    clock.now = now + 60_000;
+    clock.now += 60_000;
     st.applyBootstrap(pay(clock.now, "MEXC", { ...sym("A_USDT", 10, clock.now), amount24: 4_800_000 }));
     st.resume();
     assert.equal(rows(st).A_USDT.tf["15M"].turnover, 15);

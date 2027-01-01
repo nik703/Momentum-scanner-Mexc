@@ -87,7 +87,7 @@ const Row = memo(
             <>
               {/* Phones: under the name, which needs the full width. */}
               <span className="text-[9px] font-semibold uppercase leading-[9px] tracking-wide text-alert sm:hidden">New</span>
-              <Badge tone="alert" className="hidden shrink-0 sm:inline-flex">
+              <Badge tone="alert" className="shrink-0 max-sm:hidden">
                 New
               </Badge>
             </>
