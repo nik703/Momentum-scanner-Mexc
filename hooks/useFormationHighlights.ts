@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ContractFeed } from "@/lib/contractFeed";
 import { detectPattern } from "@/lib/formationScan";
-import { outsideRails, type FormationPattern } from "@/lib/formations";
+import { outsideRails, type Breakout, type FormationPattern } from "@/lib/formations";
 import { getTf, loadTf, peekTf, subscribeTf } from "@/lib/tfCandles";
 import { BIAS_TIMEFRAMES, TF_MS, type BiasTimeframe, type ChartTf } from "@/lib/timeframes";
 import type { Candle } from "@/lib/types";
@@ -14,11 +14,12 @@ const REFRESH_MS = 180_000;
 /** Background requests at once, so opening a coin isn't a burst. */
 const PARALLEL = 2;
 
-export type FormationMap = Partial<Record<ChartTf, FormationPattern>>;
+/** `brokeOut`: the side price left through, null while it is still inside. */
+export type FormationMap = Partial<Record<ChartTf, { pattern: FormationPattern; brokeOut: Breakout | null }>>;
 const NONE: FormationMap = {};
 
 /**
- * Timeframes of the open coin with an unbroken chart formation. The selected timeframe's candles are
+ * Timeframes of the open coin with a chart formation, and whether price has broken out of it. The selected timeframe's candles are
  * already loaded by the chart (1m by the live feed); the others are fetched in the background into
  * the same cache, so switching to them is instant too. All follow live prices.
  */
@@ -87,7 +88,7 @@ export function useFormationHighlights(
     };
   }, [symbol, selected, enabled, live]);
 
-  // Re-check every second. State changes only when a timeframe gains or loses its formation.
+  // Re-check every second. State changes only when a timeframe's formation appears, breaks out or goes.
   useEffect(() => {
     if (!enabled || !live) return;
     let prev: FormationMap = NONE;
@@ -100,12 +101,17 @@ export function useFormationHighlights(
         const candles = tf === "1m" ? latest.current.min1 : getTf(symbol, tf)?.candles;
         if (!candles?.length) continue;
         const f = detectPattern(candles, TF_MS[tf], now, price);
-        // Once off, price must come fully back inside: no flicker right on a rail.
-        const back = f && (prev[tf] !== undefined || !seen.has(tf) || outsideRails(f.upper, f.lower, f.lastIndex, f.current, 0) === null);
-        if (f && !f.brokeOut && back) next[tf] = f.pattern;
+        const was = prev[tf];
+        if (f?.brokeOut) next[tf] = { pattern: f.pattern, brokeOut: f.brokeOut };
+        else if (f) {
+          // Once out, price must come fully back inside: no flicker right on a rail.
+          const back = was?.brokeOut === null || !seen.has(tf) || outsideRails(f.upper, f.lower, f.lastIndex, f.current, 0) === null;
+          if (back) next[tf] = { pattern: f.pattern, brokeOut: null };
+          else if (was) next[tf] = { pattern: f.pattern, brokeOut: was.brokeOut };
+        }
         seen.add(tf);
       }
-      if (BIAS_TIMEFRAMES.some((tf) => prev[tf] !== next[tf])) setFound(next);
+      if (BIAS_TIMEFRAMES.some((tf) => prev[tf]?.pattern !== next[tf]?.pattern || prev[tf]?.brokeOut !== next[tf]?.brokeOut)) setFound(next);
       prev = next;
     };
     const id = setInterval(check, CHECK_MS);

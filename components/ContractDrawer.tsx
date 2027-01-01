@@ -339,7 +339,7 @@ function DrawerSettings() {
       <SettingsRow label="Chart Formations" hint="Detected wedge / triangle / channel rails and the bias-weighted breakout estimate">
         <SettingsSwitch label="Chart formations" testId="set-formations" checked={formations} onChange={setFormations} />
       </SettingsRow>
-      <SettingsRow label="Formation highlights" hint="Turn timeframe buttons gold where price is inside a formation that hasn't broken out">
+      <SettingsRow label="Formation highlights" hint="Turn timeframe buttons gold where price is inside a formation, with a faded glow where it has broken out">
         <SettingsSwitch label="Formation highlights" testId="set-formation-highlights" checked={highlights} onChange={setHighlights} />
       </SettingsRow>
       <SettingsDivider />
@@ -538,8 +538,10 @@ function InspectorBody({
   const tfOptions = useMemo(
     () =>
       TF_OPTIONS.map((o) => {
-        const pattern = highlights[o.value];
-        return pattern ? { ...o, highlight: `${pattern.toLowerCase()}, not broken out` } : o;
+        const f = highlights[o.value];
+        if (!f) return o;
+        const state = f.brokeOut ? `broke out ${f.brokeOut === "UP" ? "upwards" : "downwards"}` : "not broken out";
+        return { ...o, highlight: `${f.pattern.toLowerCase()}, ${state}`, faded: f.brokeOut !== null };
       }),
     [highlights],
   );

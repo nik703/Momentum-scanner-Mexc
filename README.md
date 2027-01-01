@@ -37,7 +37,7 @@ A 520px side panel on desktop, full screen on phones.
 
 - **Header:** copy the symbol, search for another coin, or open the contract on MEXC with `Trade ↗`.
 - **Price strip:** live price, 24h change, mark, index, funding and 24h turnover. A `HIST` tag names the exchange that supplied the coin's first load of history (hidden on very narrow screens).
-- **Timeframes:** `1W 1D 12H 4H 1H 30M 15M 5M 3M 1M 10S 1S`. One choice drives the chart, the flow bias and formation detection. A gold button marks a timeframe where price is inside a formation that hasn't broken out.
+- **Timeframes:** `1W 1D 12H 4H 1H 30M 15M 5M 3M 1M 10S 1S`. One choice drives the chart, the flow bias and formation detection. A gold button marks a timeframe where price is inside a formation that hasn't broken out; a faded gold glow marks one that has.
 - **Flow bias:** a score from −50 (bearish) to +50 (bullish) over the last 15 candles of the chosen timeframe.
 - **Formations:** detected wedges, triangles, channels and ranges, with an estimated breakout target, or `BROKE OUT ↑` / `↓` once price has left the pattern.
 - **Chart:** drag in any direction to move around, including past the newest candle. Scroll, pinch or use `−` / `+` to zoom, and drag the price axis to stretch it (double-click it to undo). `Live ⇥` or `Auto ↕` returns to the normal view; `100%` also resets the zoom to 36 candles.
@@ -245,7 +245,7 @@ Confidence is **high** when the pattern and the bias agree and the bias is at le
 **Breakouts.** A formation counts as broken out once a candle has closed outside its lines since the pattern formed, or while the live price is outside them. Wicks don't count, and there is a margin of 0.1 ATR. The chart then keeps the lines but drops the estimate.
 
 - **FORM** uses a scan of 15-minute candles, folded to the three windows. The server repeats it about every 2 minutes, so a new pattern can take around 5 minutes to appear. Live prices are checked continuously, so a breakout removes a coin at once. After more than 3 minutes away, the old scan is dropped and a new one starts as soon as you return.
-- **Gold buttons** are checked every second. The timeframes you aren't viewing load in the background after the page opens; turning the setting off stops that.
+- **Gold buttons** (and the faded glow after a breakout) are checked every second. The timeframes you aren't viewing load in the background after the page opens; turning the setting off stops that.
 
 ### MACD and divergences
 

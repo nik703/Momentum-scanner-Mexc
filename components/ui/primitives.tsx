@@ -16,6 +16,8 @@ export interface SegmentOption<T extends string> {
   hint?: string;
   /** Gold outline and tint; the text says why (read out, and added to the tooltip). */
   highlight?: string;
+  /** The highlight is a faded gold glow instead. */
+  faded?: boolean;
 }
 
 export function SegmentedControl<T extends string>({
@@ -74,6 +76,7 @@ export function SegmentedControl<T extends string>({
             tabIndex={active ? 0 : -1}
             aria-label={o.highlight && typeof o.label === "string" ? `${o.label}, ${o.highlight}` : undefined}
             data-highlight={o.highlight}
+            data-faded={o.faded || undefined}
             title={o.highlight ? `${o.hint ?? ""} · ${o.highlight}` : o.hint}
             onClick={() => onChange(o.value)}
             className={cx(
@@ -81,8 +84,9 @@ export function SegmentedControl<T extends string>({
               "font-medium transition-colors [&+&]:border-l [&+&]:border-line",
               compact || dense ? "text-[11px]" : "text-[11.5px]",
               mono && "num",
-              o.highlight && "shadow-[inset_0_0_0_1px_var(--gold)]", // a flat 1px outline, not a glow
-              active ? "bg-row-hover text-fg" : o.highlight ? "bg-gold-tint text-gold hover:text-fg" : "text-fg-2 hover:text-fg",
+              // A flat 1px outline, or the faded glow (inside the button: the group clips what is outside).
+              o.highlight && (o.faded ? "shadow-[inset_0_0_9px_var(--gold-glow)]" : "shadow-[inset_0_0_0_1px_var(--gold)]"),
+              active ? "bg-row-hover text-fg" : o.highlight && !o.faded ? "bg-gold-tint text-gold hover:text-fg" : "text-fg-2 hover:text-fg",
             )}
           >
             {o.label}

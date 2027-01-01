@@ -24,6 +24,7 @@
   /* Chart formations: filter toggle and timeframe buttons */
   --gold: #d9b13b;
   --gold-tint: #d9b13b1f;
+  --gold-glow: #d9b13b80;
   --ring: #8b949e;
   /* Chart: neutral volume fill + liquidation overlay (longs liquidated = purple, shorts = yellow) */
   --vol-fill: rgba(148, 163, 184, 0.24);
@@ -52,6 +53,7 @@
   --alert-tint: #b4530914;
   --gold: #8f6a00;
   --gold-tint: #c8960021;
+  --gold-glow: #c8960080;
   --ring: #475569;
   --vol-fill: rgba(100, 116, 139, 0.22);
   --liq-long: #9333ea;
