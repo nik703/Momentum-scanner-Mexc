@@ -360,14 +360,14 @@ check("push.kline parses (MEXC sends volume as q)", () => {
   assert.equal(c.v, 11932);
   assert.equal(parseKlinePush({ t: "x" }), null);
 });
-check("mergeMin1 replaces the forming minute, appends new, caps at 200", () => {
+check("mergeMin1 replaces the forming minute, appends new, caps at 300", () => {
   const s: Candle[] = [];
-  for (let i = 0; i < 200; i++) mergeMin1(s, { t: i * 60_000, o: 1, h: 1, l: 1, c: 1, v: 1, a: 1 });
-  mergeMin1(s, { t: 199 * 60_000, o: 1, h: 2, l: 1, c: 2, v: 2, a: 2 });
-  assert.equal(s.length, 200);
-  assert.equal(s[199].c, 2);
-  mergeMin1(s, { t: 200 * 60_000, o: 2, h: 2, l: 2, c: 2, v: 1, a: 1 });
-  assert.equal(s.length, 200);
+  for (let i = 0; i < 300; i++) mergeMin1(s, { t: i * 60_000, o: 1, h: 1, l: 1, c: 1, v: 1, a: 1 });
+  mergeMin1(s, { t: 299 * 60_000, o: 1, h: 2, l: 1, c: 2, v: 2, a: 2 });
+  assert.equal(s.length, 300);
+  assert.equal(s[299].c, 2);
+  mergeMin1(s, { t: 300 * 60_000, o: 2, h: 2, l: 2, c: 2, v: 1, a: 1 });
+  assert.equal(s.length, 300);
   assert.equal(s[0].t, 60_000);
 });
 check("push.deal -> 1-second OHLCV buckets with turnover and flat padding", () => {

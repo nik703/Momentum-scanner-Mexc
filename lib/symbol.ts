@@ -1,3 +1,5 @@
+import { coinName } from "./coinId.ts";
+
 /** Leading size multipliers that exchanges put on low-priced assets (1000PEPE, 10000SATS, 1000000MOG...). */
 const MULTIPLIER = /^(?:1000000|100000|10000|1000)(?=[A-Z])/;
 const SYMBOL_CHARS = /^[A-Z0-9_]{2,30}$/;
@@ -53,7 +55,7 @@ export function symbolMatcher(query: string): (symbol: string) => boolean {
   const q = plain(query);
   if (!q) return () => true;
   return (symbol) => {
-    const all = plain(symbol);
+    const all = plain(symbol.replace(/\.[A-Z]+$/, ""));
     return all.startsWith(q) || all.replace(/USDT$/, "").includes(q) || (q.length > 4 && all.endsWith(q));
   };
 }
@@ -65,5 +67,5 @@ export function priceMultiplier(instrument: string): number {
 
 /** MEXC symbol -> normalized base asset: "SOL_USDT" -> "SOL", "1000PEPE_USDT" -> "PEPE". */
 export function baseAsset(symbol: string): string {
-  return stripMultiplier(symbol.toUpperCase().replace(/_USDT$/, ""));
+  return stripMultiplier(coinName(symbol.toUpperCase()));
 }

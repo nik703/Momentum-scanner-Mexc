@@ -1,13 +1,14 @@
-import { computeTf, liveDeltaTurnover, missedCandle, rollCandles, type SymbolState } from "./calculator.ts";
+import { computeTf, liveDeltaTurnover, MAX_CANDLES, missedCandle, rollCandles, type SymbolState } from "./calculator.ts";
 import { insideFormation, type FormationsPayload } from "./formationScan.ts";
 import { MAX_PRICE, priceNum, setDeviceClockOff } from "./sanitize.ts";
 import type { SavedBoards } from "./resume.ts";
-import type { BootstrapPayload, BootstrapSource, BootstrapSymbol, ScannerRow, TfMetrics, Timeframe, WsStatus } from "./types.ts";
+import { coinName } from "./coinId.ts";
+import type { BootstrapPayload, BootstrapSource, BootstrapSymbol, Candle, ListingsPayload, ScannerRow, TfMetrics, Timeframe, WsStatus } from "./types.ts";
 
 const finiteArr = (a: unknown): a is number[] => Array.isArray(a) && a.every((x) => typeof x === "number" && Number.isFinite(x));
 /** A bootstrap row is used only if every number in it is finite and the series line up. */
 function validBootstrapSymbol(s: BootstrapSymbol): boolean {
-  if (typeof s !== "object" || s === null || typeof s.symbol !== "string" || s.symbol.length > 30) return false;
+  if (typeof s !== "object" || s === null || typeof s.symbol !== "string" || s.symbol.length > 34) return false;
   if (priceNum(s.lastPrice) === null || !Number.isFinite(s.amount24) || !Number.isFinite(s.volume24)) return false;
   const k = s.k;
   if (typeof k !== "object" || k === null || !finiteArr(k.t) || !finiteArr(k.o) || !finiteArr(k.c) || !finiteArr(k.a)) return false;
@@ -17,6 +18,8 @@ const finiteNonNeg = (v: unknown): v is number => typeof v === "number" && Numbe
 
 export interface ScannerSnapshot {
   rows: ScannerRow[];
+  /** Starred contracts the boards don't track (see setExtra). Never on the boards themselves. */
+  extras: ScannerRow[];
   status: WsStatus;
   tracked: number;
   lastTickAt: number | null;
@@ -28,6 +31,8 @@ export interface ScannerSnapshot {
   error: string | null;
   /** The rows are from this time (an earlier visit, or before the device slept), until a sync lands; else null. */
   staleSince: number | null;
+  /** When the other exchanges' coins were last synced; null before the first time, or when none are chosen. */
+  listingsAt: number | null;
   /** When the formation scan behind `formation` ran; null before the first one. */
   formationsAt: number | null;
   /** This visit started from restored rows (stays true). */
@@ -44,6 +49,8 @@ export interface WsTicker {
 }
 
 const FLUSH_MS = 250;
+const SAMPLE_MS = 3_000;
+const SAMPLES_KEEP_MS = 4 * 60_000;
 /** Without news, still publish this often: NEW badges run out by the snapshot's time. */
 const IDLE_FLUSH_MS = 5_000;
 /** The server's time differs from the device's by more than any cached answer's age: the device's clock is wrong. */
@@ -61,6 +68,14 @@ const sameCoin = (mexc: number, venue: number) => Math.abs(mexc / venue - 1) <= 
  */
 export class ScannerStore {
   private syms = new Map<string, SymbolState>();
+  /** Coins of other exchanges (see applyListings). */
+  private listed = new Map<string, SymbolState>();
+  private listingsAt: number | null = null;
+  /** Their last minutes of live 24h figures, to know what those were when a set of candles was fetched. */
+  private samples = new Map<string, Array<{ t: number; amount24: number; volume24: number }>>();
+  private lateListed: ReadonlySet<string> = NOBODY;
+  private showMexc = true;
+  private extras = new Map<string, SymbolState>();
   private prevRows = new Map<string, ScannerRow>();
   private listeners = new Set<() => void>();
   private dirty = false;
@@ -68,6 +83,7 @@ export class ScannerStore {
   private timer: ReturnType<typeof setInterval> | null = null;
   private snapshot: ScannerSnapshot = {
     rows: [],
+    extras: [],
     status: "CONNECTING",
     tracked: 0,
     lastTickAt: null,
@@ -76,6 +92,7 @@ export class ScannerStore {
     flushedAt: 0,
     error: null,
     staleSince: null,
+    listingsAt: null,
     formationsAt: null,
     resumed: false,
     late: NOBODY,
@@ -254,6 +271,86 @@ export class ScannerStore {
     this.flush(first); // the first load shows behind an open drawer too; later ones wait for resume()
   }
 
+  /** Another choice of exchanges: its coins come with the next applyListings. */
+  resetListings(showMexc: boolean) {
+    if (this.showMexc === showMexc && this.listingsAt === null) return;
+    this.showMexc = showMexc;
+    this.listed.clear();
+    this.samples.clear();
+    this.listingsAt = null;
+    this.lateListed = NOBODY;
+    this.dirty = true;
+  }
+
+  /** The coins taken from other exchanges (/api/listings). Their prices and turnover are that exchange's own. */
+  applyListings(p: ListingsPayload) {
+    if (this.listingsAt !== null && p.generatedAt <= this.listingsAt) return;
+    const now = this.now();
+    const next = new Map<string, SymbolState>();
+    const late = new Set<string>();
+    for (const s of p.symbols) {
+      if (!validBootstrapSymbol(s)) continue;
+      const known = this.listed.get(s.symbol);
+      const prev = known && !missedCandle(known, now) ? known : undefined;
+      if (!prev) late.add(s.symbol);
+      if (prev && prev.at === s.at) {
+        next.set(s.symbol, prev);
+        continue;
+      }
+      const st: SymbolState = {
+        symbol: s.symbol,
+        at: s.at,
+        price: prev?.price ?? s.lastPrice,
+        amount24: prev?.amount24 ?? s.amount24,
+        volume24: prev?.volume24 ?? s.volume24,
+        t: s.k.t.slice(),
+        o: s.k.o.slice(),
+        c: s.k.c.slice(),
+        a: s.k.a.slice(),
+        // An exchange's list and its stream can count the 24h differently, so turnover is only ever
+        // compared within the stream. Without any live figure yet, the first one is the start.
+        anchorAmount24: Number.NaN,
+        anchorVolume24: Number.NaN,
+        liveDelta: 0,
+      };
+      const seen = prev && this.samples.get(s.symbol);
+      if (seen?.length) {
+        const from = seen.findLast((x) => x.t <= (s.at ?? 0)) ?? seen[0];
+        const to = seen[seen.length - 1];
+        st.anchorAmount24 = from.amount24;
+        st.anchorVolume24 = from.volume24;
+        // Counted in coins where the exchange gives no turnover.
+        st.liveDelta = liveDeltaTurnover(st, { ...(Number.isNaN(to.amount24) ? { volume24: to.volume24 } : { amount24: to.amount24 }), lastPrice: st.price });
+      }
+      rollCandles(st, now);
+      next.set(s.symbol, st);
+    }
+    // A coin whose candles didn't come this time stays, with live prices.
+    if (p.pending > 0 || p.down.length) {
+      for (const [id, prev] of this.listed) if (!next.has(id) && !missedCandle(prev, now) && p.generatedAt - (prev.at ?? 0) < KEEP_MISSING_MS) next.set(id, prev);
+    }
+    this.listed = next;
+    for (const id of this.samples.keys()) if (!next.has(id)) this.samples.delete(id);
+    this.lateListed = late;
+    this.listingsAt = p.generatedAt;
+    this.dirty = true;
+  }
+
+  private sample(tk: WsTicker) {
+    const now = this.now();
+    let s = this.samples.get(tk.symbol);
+    if (!s) this.samples.set(tk.symbol, (s = []));
+    const next = { t: now, amount24: tk.amount24 ?? Number.NaN, volume24: tk.volume24 ?? Number.NaN };
+    // The newest entry is replaced until it is SAMPLE_MS younger than the one before.
+    if (s.length > 1 && s[s.length - 1].t - s[s.length - 2].t < SAMPLE_MS) s[s.length - 1] = next;
+    else s.push(next);
+    while (s.length > 2 && now - s[1].t > SAMPLES_KEEP_MS) s.shift();
+  }
+
+  listedIds(): string[] {
+    return [...this.listed.keys()];
+  }
+
   /** Latest /api/formations scan. Live prices are checked against it on every flush. */
   applyFormations(p: FormationsPayload) {
     if (this.formations && p.generatedAt <= this.formations.generatedAt) return;
@@ -285,9 +382,10 @@ export class ScannerStore {
 
   applyTickers(ticks: WsTicker[]) {
     let touched = false;
+    let mexc = false;
     for (const tk of ticks) {
       if (typeof tk !== "object" || tk === null || typeof tk.symbol !== "string") continue;
-      const st = this.syms.get(tk.symbol);
+      const st = this.syms.get(tk.symbol) ?? this.listed.get(tk.symbol) ?? this.extras.get(tk.symbol);
       // 1e999 in JSON parses to Infinity; strings, NaN and absurd values are dropped too.
       if (!st || !(typeof tk.lastPrice === "number" && Number.isFinite(tk.lastPrice) && tk.lastPrice > 0 && tk.lastPrice <= MAX_PRICE)) continue;
       const clean: WsTicker = {
@@ -296,6 +394,7 @@ export class ScannerStore {
         amount24: finiteNonNeg(tk.amount24) ? tk.amount24 : undefined,
         volume24: finiteNonNeg(tk.volume24) ? tk.volume24 : undefined,
       };
+      mexc ||= !tk.symbol.includes(".");
       if (st.foreign && !sameCoin(clean.lastPrice, st.price)) {
         // The venue's candles are another coin's. A later sync may add the symbol again; a venue's
         // copy stays hidden until it gets through this same check.
@@ -316,14 +415,60 @@ export class ScannerStore {
         touched = true;
         continue;
       }
-      st.price = clean.lastPrice;
-      st.liveDelta = liveDeltaTurnover(st, clean);
-      if (clean.amount24 !== undefined) st.amount24 = clean.amount24;
-      if (clean.volume24 !== undefined) st.volume24 = clean.volume24;
+      if (this.listed.has(tk.symbol)) this.sample(clean);
+      // A starred coin can be in both: the boards' copy is hidden while MEXC isn't one of the exchanges.
+      for (const x of new Set([st, this.extras.get(tk.symbol) ?? st])) {
+        x.price = clean.lastPrice;
+        if (Number.isNaN(x.anchorAmount24) && Number.isNaN(x.anchorVolume24)) {
+          x.anchorAmount24 = clean.amount24 ?? Number.NaN; // an extra's first tick: turnover counts from here
+          x.anchorVolume24 = clean.volume24 ?? Number.NaN;
+        }
+        x.liveDelta = Number.isNaN(clean.amount24 === undefined ? x.anchorVolume24 : x.anchorAmount24) ? 0 : liveDeltaTurnover(x, clean);
+        if (clean.amount24 !== undefined) x.amount24 = clean.amount24;
+        if (clean.volume24 !== undefined) x.volume24 = clean.volume24;
+      }
       touched = true;
     }
     if (touched) {
-      this.meta.lastTickAt = Date.now();
+      if (mexc) this.meta.lastTickAt = Date.now();
+      this.dirty = true;
+    }
+  }
+
+  /**
+   * Candles (Min5, oldest first) of a starred contract outside the boards' top 150. It then follows the
+   * live prices like the rest. `turnover` is false for another venue's candles: their volume isn't MEXC's.
+   */
+  setExtra(symbol: string, candles: readonly Candle[], turnover: boolean) {
+    const k = candles.slice(-MAX_CANDLES);
+    const last = k[k.length - 1];
+    if (!last) return;
+    const now = this.now();
+    const prev = this.extras.get(symbol);
+    const live = prev && !missedCandle(prev, now) ? prev : undefined;
+    const st: SymbolState = {
+      symbol,
+      price: live?.price ?? last.c,
+      amount24: live?.amount24 ?? 0,
+      volume24: live?.volume24 ?? 0,
+      t: k.map((c) => c.t),
+      o: k.map((c) => c.o),
+      c: k.map((c) => c.c),
+      a: k.map((c) => (turnover ? c.a : Number.NaN)),
+      anchorAmount24: live?.amount24 || Number.NaN,
+      anchorVolume24: live?.volume24 || Number.NaN,
+      liveDelta: 0,
+    };
+    rollCandles(st, now);
+    this.extras.set(symbol, st);
+    this.dirty = true;
+  }
+
+  /** Drops the extras that are no longer wanted. */
+  keepExtras(symbols: ReadonlySet<string>) {
+    for (const s of this.extras.keys()) {
+      if (symbols.has(s)) continue;
+      this.extras.delete(s);
       this.dirty = true;
     }
   }
@@ -359,16 +504,19 @@ export class ScannerStore {
     if (!this.away) {
       for (const st of this.syms.values()) if (rollCandles(st, now)) this.dirty = true;
     }
+    for (const st of this.listed.values()) if (!missedCandle(st, now) && rollCandles(st, now)) this.dirty = true;
+    // After a gap an extra waits for its next candles instead of inventing flat ones.
+    for (const st of this.extras.values()) if (!missedCandle(st, now) && rollCandles(st, now)) this.dirty = true;
     if (!this.dirty && Date.now() - this.snapshot.flushedAt < IDLE_FLUSH_MS) return;
     this.dirty = false;
 
     const rows: ScannerRow[] = [];
+    const extras: ScannerRow[] = [];
     const nextPrev = new Map<string, ScannerRow>();
     // With a fallback-venue baseline, show only symbols MEXC has confirmed with a live tick, once
     // ticks are flowing (before the first tick, show the venue's list rather than a blank board).
     const hideForeign = this.meta.lastTickAt !== null;
-    for (const st of this.syms.values()) {
-      if (st.foreign && hideForeign) continue;
+    const add = (st: SymbolState, to: ScannerRow[]) => {
       const prev = this.prevRows.get(st.symbol);
       let tickDir: ScannerRow["tickDir"] = prev?.tickDir ?? 0;
       let tickSeq = prev?.tickSeq ?? 0;
@@ -380,7 +528,7 @@ export class ScannerStore {
         symbol: st.symbol,
         price: st.price,
         amount24: st.amount24,
-        volume24: st.foreign ? undefined : st.volume24,
+        volume24: st.foreign || st.symbol.includes(".") ? undefined : st.volume24,
         tickDir,
         tickSeq,
         tf: {
@@ -389,13 +537,19 @@ export class ScannerStore {
           "1H": this.tfMetrics(st, "1H", now),
         },
       };
-      rows.push(row);
+      to.push(row);
       nextPrev.set(st.symbol, row);
-    }
+    };
+    if (this.showMexc) for (const st of this.syms.values()) if (!st.foreign || !hideForeign) add(st, rows);
+    // After a gap these wait for their next sync.
+    const have = new Set(rows.map((r) => r.symbol));
+    for (const st of this.listed.values()) if (!missedCandle(st, now) && !have.has(`${coinName(st.symbol)}_USDT`)) add(st, rows);
+    for (const st of this.extras.values()) if (!nextPrev.has(st.symbol)) add(st, extras);
     this.prevRows = nextPrev;
     const stale = this.meta.bootstrapAt === null ? this.saved : this.away;
     this.snapshot = {
       rows: stale?.rows ?? rows,
+      extras,
       status: this.meta.status,
       tracked: stale?.rows.length ?? rows.length,
       lastTickAt: this.meta.lastTickAt,
@@ -406,7 +560,8 @@ export class ScannerStore {
       staleSince: stale?.at ?? null,
       formationsAt: this.formations?.generatedAt ?? null,
       resumed: this.saved !== null,
-      late: this.late,
+      listingsAt: this.listingsAt,
+      late: this.lateListed.size ? new Set([...this.late, ...this.lateListed]) : this.late,
     };
     for (const l of this.listeners) l();
   }

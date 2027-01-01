@@ -2,10 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useScanner } from "@/hooks/useScanner";
-import { migrateLegacyAudio, migrateLegacyLeaderboardLimit, useAudioVolume, useLeaderboardLimit } from "@/hooks/useAppSettings";
+import { migrateLegacyAudio, migrateLegacyLeaderboardLimit, useAudioVolume, useBreakoutTfs, useLeaderboardLimit, useMarkets } from "@/hooks/useAppSettings";
 import { prefetchUniverse, universeItem } from "@/hooks/useContractUniverse";
 import type { ContractSeed } from "@/lib/contractFeed";
 import { useLeaderboardAlerts } from "@/hooks/useLeaderboardAlerts";
+import { useBreakoutAlerts } from "@/hooks/useBreakoutAlerts";
+import { useWatchExtras } from "@/hooks/useWatchExtras";
+import { useWatchlist } from "@/hooks/useWatchlist";
+import { coinName, marketsPath } from "@/lib/coinId";
 import { usePriceAlertWatch } from "@/hooks/usePriceAlerts";
 import { usePersistentState } from "@/hooks/usePersistentState";
 import { isAudioUnlocked, onAudioState, playLeaderboardPing, unlockAudio } from "@/lib/audio";
@@ -14,7 +18,7 @@ import { symbolMatcher } from "@/lib/symbol";
 import { TIMEFRAMES, type ScannerRow, type Timeframe } from "@/lib/types";
 import { ContractDrawer } from "./ContractDrawer";
 import { LeaderboardTable, type BoardRow } from "./LeaderboardTable";
-import { PriceAlertBanner } from "./PriceAlertBanner";
+import { PriceAlertBanner, type FiredAlert } from "./PriceAlertBanner";
 import { StartupOverlay } from "./StartupOverlay";
 import { StatusBar } from "./StatusBar";
 import {
@@ -31,6 +35,7 @@ const VOL_HOLD_PCT = -10;
 /** The same for one just under the 24h volume limit, and for one so close to 0% that it keeps changing boards. */
 const MIN_VOL_HOLD = 0.9;
 const ZERO_HOLD_PCT = 0.05;
+const NO_BADGES: ReadonlyMap<string, number> = new Map();
 const THEMES = ["dark", "light"] as const satisfies readonly Theme[];
 // One-time: carry an explicit old "Ping: OFF" over to a muted volume. Runs at module load, before
 // any component reads the persisted volume.
@@ -59,6 +64,9 @@ export function Scanner() {
   const [minVol, setMinVol] = usePersistentState<MinVolume>("mx-minvol", "0", MIN_VOLUMES);
   const [posVol, setPosVol] = usePersistentState<"0" | "1">("mx-posvol", "0", ON_OFF);
   const [formOnly, setFormOnly] = usePersistentState<"0" | "1">("mx-formations", "0", ON_OFF);
+  const [watch, setWatch] = usePersistentState<"0" | "1">("mx-watch", "0", ON_OFF);
+  const { starred } = useWatchlist();
+  const { chosen: markets } = useMarkets();
   const [limit] = useLeaderboardLimit();
   const [theme, setTheme] = usePersistentState<Theme>("mx-theme", "dark", THEMES);
   const { volume, auditionVolume } = useAudioVolume();
@@ -75,7 +83,8 @@ export function Scanner() {
     setInspect(symbol);
   }, []);
   // Single-Coin Focus Mode while the drawer is open: see useScanner.
-  const { snap, resyncing, formationsFailed, scanning } = useScanner(inspect, formOnly === "1");
+  const { store, snap, down, resyncing, formationsFailed, scanning } = useScanner(inspect, formOnly === "1", markets);
+  const mexcOn = markets.includes("MEXC");
 
   // Back on a discarded or reloaded tab: reopen the coin that was open in it.
   useEffect(() => {
@@ -88,13 +97,31 @@ export function Scanner() {
   // Freeze every leaderboard input while focused, so the hidden or stale boards never re-sort or
   // re-render (search typing, filter clicks and store snapshots included). React's "adjust state
   // during render" pattern: no effects, no refs.
-  type BoardInputs = { rows: typeof snap.rows; tf: Timeframe; minVol: MinVolume; posVol: boolean; formOnly: boolean; scanned: boolean; query: string; limit: number; stale: boolean; syncedAt: number | null };
+  type BoardInputs = { rows: typeof snap.rows; tf: Timeframe; minVol: MinVolume; posVol: boolean; formOnly: boolean; scanned: boolean; extras: typeof snap.extras; listedAt: number | null; query: string; limit: number; stale: boolean; syncedAt: number | null };
   const [frozen, setFrozen] = useState<BoardInputs | null>(null);
-  const current: BoardInputs = { rows: snap.rows, tf, minVol, posVol: posVol === "1", formOnly: formOnly === "1", scanned: snap.formationsAt !== null, query, limit, stale: snap.staleSince !== null, syncedAt: snap.bootstrapAt };
+  const current: BoardInputs = { rows: snap.rows, tf, minVol, posVol: posVol === "1", formOnly: formOnly === "1", scanned: snap.formationsAt !== null, extras: snap.extras, listedAt: snap.listingsAt, query, limit, stale: snap.staleSince !== null, syncedAt: snap.bootstrapAt };
   // The one snapshot published while focused is the first load finishing: let it in.
   if (inspect && frozen?.syncedAt !== snap.bootstrapAt) setFrozen(current);
   if (!inspect && frozen) setFrozen(null);
   const board: BoardInputs = frozen ?? current;
+
+  // ---- watchlist: every starred coin, whatever the filters say ----
+  const watching = watch === "1";
+  const onBoards = useMemo(() => new Set(board.rows.map((r) => r.symbol)), [board.rows]);
+  const offBoards = useMemo(() => starred.filter((s) => !onBoards.has(s)), [starred, onBoards]);
+  useWatchExtras(store, watching && !inspect && snap.bootstrapAt !== null && snap.staleSince === null ? offBoards : null);
+  const watchRows = useMemo(() => {
+    if (!watching) return [];
+    const by = new Map([...board.extras, ...board.rows].map((r) => [r.symbol, r]));
+    const rows = starred.map((symbol): BoardRow => {
+      const r = by.get(symbol);
+      const m = r?.tf[board.tf];
+      return { rank: 0, symbol, price: r?.price ?? null, tickDir: r?.tickDir ?? 0, tickSeq: r?.tickSeq ?? 0, move: m?.move ?? null, volChange: m?.volChange ?? null, turnover: m && Number.isFinite(m.turnover) ? m.turnover : null };
+    });
+    rows.sort((a, b) => Math.abs(b.move ?? -1) * (b.move === null ? -1 : 1) - Math.abs(a.move ?? -1) * (a.move === null ? -1 : 1));
+    rows.forEach((r, i) => (r.rank = i + 1));
+    return rows;
+  }, [watching, starred, board.rows, board.extras, board.tf]);
 
   // Lookup list: prefetched after the first scanner bootstrap, but not while focused (a coin restored
   // on load): the drawer's lookup then fetches it when used.
@@ -138,6 +165,21 @@ export function Scanner() {
   }, [auditionVolume]);
 
   const priceAlerts = usePriceAlertWatch(volume);
+  const { raw: breakoutTfs } = useBreakoutTfs();
+  const breakouts = useBreakoutAlerts(starred, breakoutTfs, volume);
+  const fired = useMemo<FiredAlert[]>(
+    () => [
+      ...breakouts.fired.map((b) => ({ id: b.id, symbol: b.symbol, text: `closed ${b.dir === "UP" ? "above" : "below"} its`, value: `${b.tf} ${b.pattern.toLowerCase()}` })),
+      ...priceAlerts.fired.map((a) => ({ id: a.id, symbol: a.symbol, text: a.dir === 1 ? "rose to" : "fell to", value: a.text })),
+    ],
+    [breakouts.fired, priceAlerts.fired],
+  );
+  const dismissAlert = (id: string) => (id.startsWith("breakout:") ? breakouts.dismiss(id) : priceAlerts.dismiss(id));
+  // The lookup names MEXC's listing of a coin. Without MEXC, its row on the boards is the one meant.
+  const openFromLookup = useCallback(
+    (symbol: string) => openContract(mexcOn ? symbol : (snap.rows.find((r) => coinName(r.symbol) === coinName(symbol))?.symbol ?? symbol)),
+    [openContract, mexcOn, snap.rows],
+  );
 
   // Keyboard shortcuts: 1/2/3 timeframe, T theme, / focus search, Esc clear search.
   useEffect(() => {
@@ -171,8 +213,9 @@ export function Scanner() {
   // so switching timeframe is just a re-sort with no refetch.
   const ranked = useMemo(() => {
     const min = Number(board.minVol);
-    const gainers: BoardRow[] = [];
-    const losers: BoardRow[] = [];
+    type Ranked = BoardRow & { move: number };
+    const gainers: Ranked[] = [];
+    const losers: Ranked[] = [];
     const hold = new Set<string>();
     for (const r of board.rows) {
       const m = r.tf[board.tf];
@@ -190,7 +233,7 @@ export function Scanner() {
         if (m.volChange >= VOL_HOLD_PCT) hold.add(r.symbol);
         continue;
       }
-      const row: BoardRow = {
+      const row: Ranked = {
         rank: 0,
         symbol: r.symbol,
         price: r.price,
@@ -214,7 +257,7 @@ export function Scanner() {
     gainers: ranked.gSyms,
     losers: ranked.lSyms,
     timeframe: board.tf,
-    volumeFilter: `${board.minVol}|${board.posVol}|${board.formOnly ? (board.scanned ? "form" : "form-wait") : ""}`,
+    volumeFilter: `${board.minVol}|${board.posVol}|${board.formOnly ? (board.scanned ? "form" : "form-wait") : ""}|${marketsPath(markets)}|${board.listedAt !== null}`,
     hold: ranked.hold,
     loaded: board.syncedAt !== null && (!board.formOnly || board.scanned),
     tracked: ranked.tracked,
@@ -242,7 +285,7 @@ export function Scanner() {
     return { gainers: pick(ranked.gainers), losers: pick(ranked.losers) };
   }, [ranked, board.query, board.limit]);
 
-  const loading = snap.bootstrapAt === null;
+  const loading = snap.bootstrapAt === null || (!mexcOn && snap.listingsAt === null);
   // The formation filter can't match anything until the first scan is in: say so.
   const emptyNote =
     board.formOnly && !board.scanned
@@ -263,12 +306,15 @@ export function Scanner() {
           onPositiveVolOnly={(v) => setPosVol(v ? "1" : "0")}
           formationsOnly={formOnly === "1"}
           onFormationsOnly={(v) => setFormOnly(v ? "1" : "0")}
+          watchlist={watching}
+          onWatchlist={(v) => setWatch(v ? "1" : "0")}
+          down={down}
           query={query}
           onQuery={setQuery}
           theme={theme}
           onTheme={setTheme}
           onTestPing={onTestPing}
-          onOpenContract={openContract}
+          onOpenContract={openFromLookup}
           focused={inspect !== null}
           loading={!snap.error && (loading || snap.staleSince !== null || resyncing)}
           scanning={scanning}
@@ -282,6 +328,23 @@ export function Scanner() {
         )}
 
         <main className={cx("grid flex-1 grid-cols-1 content-start gap-2 p-2 sm:p-3 lg:grid-cols-2", board.stale && "opacity-75")}>
+          {watching && (
+            <LeaderboardTable
+              title="Watchlist"
+              side="watch"
+              rows={watchRows}
+              timeframe={board.tf}
+              newBadges={NO_BADGES}
+              now={snap.flushedAt}
+              totalRanked={watchRows.length}
+              paused={inspect !== null}
+              loading={false}
+              emptyNote="Tap the star on a coin to add it here."
+              selectedSymbol={inspect}
+              onSelectContract={setInspect}
+              className="lg:col-span-2"
+            />
+          )}
           <LeaderboardTable
             title="Top Gainers"
             side="gain"
@@ -324,9 +387,9 @@ export function Scanner() {
         />
 
         {/* Keyed by symbol: switching contracts tears down one feed (sending unsubs) and starts the next. */}
-        {inspect && <ContractDrawer key={inspect} symbol={inspect} seed={board.stale ? null : seedFor(inspect, frozen?.rows ?? snap.rows)} onClose={closeDrawer} onOpenContract={openContract} />}
+        {inspect && <ContractDrawer key={inspect} symbol={inspect} seed={board.stale ? null : seedFor(inspect, [...(frozen?.rows ?? snap.rows), ...(frozen?.extras ?? snap.extras)])} onClose={closeDrawer} onOpenContract={openFromLookup} />}
       </div>
-      <PriceAlertBanner fired={priceAlerts.fired} onOpen={openContract} onDismiss={priceAlerts.dismiss} />
+      <PriceAlertBanner fired={fired} onOpen={openContract} onDismiss={dismissAlert} />
       {/* Sibling of the container, so its backdrop blur covers the whole viewport. */}
       {!snap.resumed && <StartupOverlay marketLoaded={!loading} drawerOpen={inspect !== null} />}
     </>

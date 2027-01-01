@@ -4,8 +4,8 @@ import type { ContractKline } from "./types.ts";
  * Bias / formation timeframes for the Contract Inspection Drawer, and how each one maps onto the
  * MEXC kline API and the four REST fallback venues.
  *
- * MEXC has no native 3m or 12h interval: 3m is 180 × Min1 folded 3:1 and 12h is 180 × Hour4 folded
- * 3:1, both into ~200 candles aligned to UTC multiples of the target interval. Gate.io has neither
+ * MEXC has no native 3m or 12h interval: 3m is 900 × Min1 folded 3:1 and 12h is 900 × Hour4 folded
+ * 3:1, both into ~300 candles aligned to UTC multiples of the target interval. Gate.io has neither
  * either and is folded the same way.
  */
 export const BIAS_TIMEFRAMES = ["1m", "3m", "5m", "15m", "30m", "1h", "4h", "12h", "1d", "1w"] as const;
@@ -41,8 +41,8 @@ export const isSubMinute = (tf: ChartTf): tf is "10s" | "1s" => tf === "10s" || 
 /** Timeframes up to 15m go stale quickly, so their candles are cached for less time. */
 export const isShortTimeframe = (tf: BiasTimeframe): boolean => TF_MS[tf] <= TF_MS["15m"];
 
-/** Candles returned per timeframe: the MACD needs far more than the chart shows at once. */
-export const TF_CANDLES = 200;
+/** Candles returned per timeframe: a 200-candle average needs far more than the chart shows at once. */
+export const TF_CANDLES = 300;
 
 export interface VenueInterval {
   /** Interval string the venue expects. */
@@ -121,7 +121,7 @@ export const GATE_INTERVALS: Record<BiasTimeframe, VenueInterval> = {
   "1w": native("1w"),
 };
 
-/** Source candles to request for one timeframe: 200, or 600 when folding 3:1. */
+/** Source candles to request for one timeframe: 300, or 900 when folding 3:1. */
 export const sourceLimit = (v: VenueInterval): number => TF_CANDLES * v.fold;
 
 /**

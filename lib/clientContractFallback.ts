@@ -27,7 +27,7 @@ function venuesToSkip(serverUnlisted: readonly VenueId[]): Set<VenueId> {
 function noteUnreachable(attempts: readonly Attempt[]): void {
   for (const a of attempts) {
     if (a.outcome === "error" && a.source !== "LIVE" && a.source !== "MEXC" && /unreachable|fetch|network|timed out|Failed/i.test(a.detail ?? "")) {
-      skipUntil.set(a.source, Date.now() + UNREACHABLE_COOLDOWN_MS);
+      skipUntil.set(a.source as VenueId, Date.now() + UNREACHABLE_COOLDOWN_MS);
     }
   }
 }

@@ -2,25 +2,28 @@
 
 import { Fragment, memo, useMemo, useState } from "react";
 import { ALERT_ZONE } from "@/lib/alerts";
+import { coinName, coinVenue, MARKET_LABEL } from "@/lib/coinId";
 import { fmtPct, fmtPrice, fmtUsd } from "@/lib/format";
 import type { Timeframe } from "@/lib/types";
 import { applyVolSort, nextVolSort, type VolSortMode } from "@/lib/volSort";
+import { StarButton } from "./StarButton";
 import { Badge, cx } from "./ui/primitives";
 
 export interface BoardRow {
   rank: number;
   symbol: string;
-  price: number;
+  /** null: no data yet (watchlist only). */
+  price: number | null;
   tickDir: -1 | 0 | 1;
   tickSeq: number;
-  move: number;
+  move: number | null;
   volChange: number | null;
-  turnover: number;
+  turnover: number | null;
 }
 
 /* rank | contract | price | move % | vol % | window turnover (sm+; stacked under vol % on mobile) */
 const GRID =
-  "grid items-center gap-x-2 px-2 sm:px-3 " +
+  "grid items-center gap-x-2 pl-7 pr-2 sm:pl-8 sm:pr-3 " + // the star sits left of the rank
   "grid-cols-[1.1rem_minmax(0,1fr)_auto_3.9rem_3.6rem] max-[389px]:gap-x-1.5 min-[390px]:grid-cols-[1.5rem_minmax(0,1fr)_auto_4.4rem_4.6rem] " +
   "sm:grid-cols-[1.75rem_minmax(0,1fr)_minmax(5.5rem,auto)_5.25rem_5rem_4.25rem]";
 
@@ -36,15 +39,16 @@ interface RowProps {
 
 /**
  * One leaderboard row. The WHOLE row is a single click/tap target that opens the Contract
- * Inspection Drawer. There is deliberately no external link (or other nested control) on the main
- * page, so a tap can never open a MEXC tab by accident. The MEXC link and copy action live in
- * the drawer header.
+ * Inspection Drawer; the star on its left edge is the only other control. There is deliberately no
+ * external link on the main page, so a tap can never open an exchange by accident. That link and the
+ * copy action live in the drawer header.
  */
 const Row = memo(
   function Row({ row, side, isNew, magnitude, selected, onSelectContract }: RowProps) {
     const vol = row.volChange;
     const volTone = vol === null ? "text-fg-3" : vol >= 100 ? "text-alert" : vol >= 0 ? "text-fg" : "text-fg-2";
-    const base = row.symbol.replace(/_USDT$/, "");
+    const base = coinName(row.symbol);
+    const venue = coinVenue(row.symbol);
 
     return (
       <div
@@ -74,6 +78,8 @@ const Row = memo(
           />
         )}
 
+        <StarButton symbol={row.symbol} className="absolute left-0 top-0 h-full w-7 sm:w-8" />
+
         <span role="cell" className="num relative text-[11px] text-fg-3">
           {row.rank}
         </span>
@@ -83,10 +89,16 @@ const Row = memo(
             {base}
             <span className="hidden text-fg-3 sm:inline">_USDT</span>
           </span>
+          {/* Phones: under the name, which needs the full width. */}
+          {(isNew || venue) && (
+            <span className="flex gap-1 text-[9px] uppercase leading-[9px] tracking-wide text-fg-3 sm:hidden">
+              {isNew && <span className="font-semibold text-alert">New</span>}
+              {venue && MARKET_LABEL[venue]}
+            </span>
+          )}
+          {venue && <span className="hidden shrink-0 text-[10px] text-fg-3 sm:inline">{MARKET_LABEL[venue]}</span>}
           {isNew && (
             <>
-              {/* Phones: under the name, which needs the full width. */}
-              <span className="text-[9px] font-semibold uppercase leading-[9px] tracking-wide text-alert sm:hidden">New</span>
               <Badge tone="alert" className="shrink-0 max-sm:hidden">
                 New
               </Badge>
@@ -95,27 +107,27 @@ const Row = memo(
         </span>
 
         <span role="cell" className="num relative text-right text-[12px] text-fg">
-          {fmtPrice(row.price)}
+          {row.price === null ? "—" : fmtPrice(row.price)}
         </span>
 
         <span role="cell" className="relative flex h-6 items-center justify-end">
-          <span
+          {row.move !== null && <span
             aria-hidden
             className={cx("absolute inset-y-0 right-0 rounded-[1px]", side === "gain" ? "bg-gain-tint" : "bg-loss-tint")}
             style={{ width: `${Math.max(4, Math.round(magnitude * 100))}%` }}
-          />
-          <span className={cx("num relative pr-1 text-[12px] font-semibold", side === "gain" ? "text-gain" : "text-loss")}>
+          />}
+          <span className={cx("num relative pr-1 text-[12px] font-semibold", row.move === null ? "text-fg-3" : side === "gain" ? "text-gain" : "text-loss")}>
             {fmtPct(row.move)}
           </span>
         </span>
 
         <span role="cell" className="relative flex flex-col items-end leading-[13px]">
           <span className={cx("num text-[12px]", volTone)}>{fmtPct(vol, 1)}</span>
-          <span className="num text-[10px] text-fg-3 sm:hidden">{fmtUsd(row.turnover)}</span>
+          <span className="num text-[10px] text-fg-3 sm:hidden">{row.turnover === null ? "" : fmtUsd(row.turnover)}</span>
         </span>
 
         <span role="cell" className="num relative hidden text-right text-[11.5px] text-fg-2 sm:block">
-          {fmtUsd(row.turnover)}
+          {row.turnover === null ? "—" : fmtUsd(row.turnover)}
         </span>
       </div>
     );
@@ -158,9 +170,11 @@ export function LeaderboardTable({
   onSelectContract,
   paused = false,
   emptyNote,
+  className,
 }: {
   title: string;
-  side: "gain" | "loss";
+  /** "watch": the watchlist, where each row is coloured by its own move. */
+  side: "gain" | "loss" | "watch";
   rows: BoardRow[];
   timeframe: Timeframe;
   newBadges: ReadonlyMap<string, number>;
@@ -173,6 +187,7 @@ export function LeaderboardTable({
   paused?: boolean;
   /** Shown instead of "no matches" while a filter is still waiting for its data. */
   emptyNote?: string;
+  className?: string;
 }) {
   const headId = `${side}-board-title`;
   // Per-table Vol % sort. Display order only: ranks, alerts and NEW badges stay on the price ranking.
@@ -180,15 +195,15 @@ export function LeaderboardTable({
   const shown = useMemo(() => applyVolSort(rows, volSort), [rows, volSort]);
   const sortArrow = volSort === "vol_desc" ? "↓" : volSort === "vol_asc" ? "↑" : "";
   let maxAbs = 0;
-  for (const r of rows) maxAbs = Math.max(maxAbs, Math.abs(r.move));
+  for (const r of rows) maxAbs = Math.max(maxAbs, Math.abs(r.move ?? 0));
 
   return (
-    <section aria-labelledby={headId} className="flex min-w-0 flex-col rounded-[3px] border border-line bg-panel">
+    <section aria-labelledby={headId} className={cx("flex min-w-0 flex-col rounded-[3px] border border-line bg-panel", className)}>
       {/* Sticks under the 44px top bar. The section can't use overflow-hidden, or sticky stops working. */}
       <div className="sticky top-[44px] z-10 rounded-t-[3px] bg-panel">
         <div className="flex h-8 items-center justify-between border-b border-line px-2 sm:px-3">
           <h2 id={headId} className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wide">
-            <span aria-hidden className={cx("h-2 w-[3px]", side === "gain" ? "bg-gain" : "bg-loss")} />
+            <span aria-hidden className={cx("h-2 w-[3px]", side === "gain" ? "bg-gain" : side === "loss" ? "bg-loss" : "bg-gold")} />
             {title}
             <Badge>{timeframe}</Badge>
             {paused && (
@@ -198,7 +213,7 @@ export function LeaderboardTable({
             )}
           </h2>
           <span className="num text-[11px] text-fg-3">
-            {rows.length}/{totalRanked}
+            {side === "watch" ? rows.length : `${rows.length}/${totalRanked}`}
           </span>
         </div>
         <div
@@ -251,12 +266,12 @@ export function LeaderboardTable({
             const prev = shown[i - 1];
             return (
               <Fragment key={r.symbol}>
-                {volSort === "default" && prev && prev.rank === ALERT_ZONE && r.rank === ALERT_ZONE + 1 && <AlertDivider />}
+                {side !== "watch" && volSort === "default" && prev && prev.rank === ALERT_ZONE && r.rank === ALERT_ZONE + 1 && <AlertDivider />}
                 <Row
                   row={r}
-                  side={side}
+                  side={side === "watch" ? ((r.move ?? 0) < 0 ? "loss" : "gain") : side}
                   isNew={exp !== undefined && exp > now}
-                  magnitude={maxAbs > 0 ? Math.round((Math.abs(r.move) / maxAbs) * 50) / 50 : 0}
+                  magnitude={maxAbs > 0 ? Math.round((Math.abs(r.move ?? 0) / maxAbs) * 50) / 50 : 0}
                   selected={r.symbol === selectedSymbol}
                   onSelectContract={onSelectContract}
                 />

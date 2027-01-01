@@ -4,6 +4,8 @@ import { TIMEFRAMES, type Timeframe } from "@/lib/types";
 import { LoadingLine } from "./LoadingLine";
 import { ContractLookup } from "./ContractLookup";
 import { THEMES, type Theme } from "@/hooks/useAppSettings";
+import type { Market } from "@/lib/coinId";
+import { BreakoutAlertsControl, MarketsSection } from "./MarketsSection";
 import { DataSourcesSection, LeaderboardRowsControl, SettingsAction, SettingsDivider, SettingsPopover, SettingsRow, VolumeControl } from "./SettingsPopover";
 import { cx, Kbd, SegmentedControl } from "./ui/primitives";
 
@@ -29,6 +31,11 @@ interface Props {
   /** Show only contracts inside an unbroken chart formation on the active timeframe. */
   formationsOnly: boolean;
   onFormationsOnly: (v: boolean) => void;
+  /** The watchlist panel above the boards. */
+  watchlist: boolean;
+  onWatchlist: (v: boolean) => void;
+  /** Chosen exchanges that aren't answering. */
+  down: readonly Market[];
   /** Leaderboard data / the formation scan is on its way: a thin line under the bar. */
   loading: boolean;
   scanning: boolean;
@@ -55,9 +62,20 @@ function VolumeFilter(p: Pick<Props, "minVolume" | "onMinVolume">) {
 const TOGGLE = "num inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[3px] border px-2 text-[11.5px] font-medium transition-colors";
 const TOGGLE_OFF = "border-line text-fg-2 hover:text-fg";
 
-function FilterToggles(p: Pick<Props, "positiveVolOnly" | "onPositiveVolOnly" | "formationsOnly" | "onFormationsOnly">) {
+function FilterToggles(p: Pick<Props, "positiveVolOnly" | "onPositiveVolOnly" | "formationsOnly" | "onFormationsOnly" | "watchlist" | "onWatchlist">) {
   return (
     <div className="flex items-center gap-1.5">
+      <button
+        type="button"
+        aria-pressed={p.watchlist}
+        aria-label="Watchlist"
+        title="Show your starred coins above the leaderboards"
+        data-testid="watchlist-toggle"
+        onClick={() => p.onWatchlist(!p.watchlist)}
+        className={cx(TOGGLE, p.watchlist ? "border-gold bg-gold-tint text-gold" : TOGGLE_OFF)}
+      >
+        ★<span className="ml-1 hidden xl:inline">WATCHLIST</span>
+      </button>
       <button
         type="button"
         aria-pressed={p.formationsOnly}
@@ -149,6 +167,10 @@ export function TerminalHeader(p: Props) {
                 Test
               </SettingsAction>
             </SettingsRow>
+            <SettingsDivider />
+            <BreakoutAlertsControl />
+            <SettingsDivider />
+            <MarketsSection down={p.down} />
             <SettingsDivider />
             <LeaderboardRowsControl />
             <SettingsDivider />

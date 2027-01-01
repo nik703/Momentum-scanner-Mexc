@@ -17,6 +17,7 @@ import {
   type PriceTick,
   type Trade,
 } from "./candles.ts";
+import { coinVenue, type Market } from "./coinId.ts";
 import { mexcSocket, type MexcMessage } from "./mexcSocket.ts";
 import type { SocketStatus } from "./reconnectingSocket.ts";
 import { MAX_PRICE, normalizeTimestampMs, saneTs, trueNow } from "./sanitize.ts";
@@ -27,8 +28,8 @@ import type { ApiError, Candle, ContractDetail, ContractTicker, HistorySource } 
 
 const FLUSH_MS = 250;
 const FETCH_TIMEOUT_MS = 15_000;
-/** Candles kept on an attached bias-timeframe series (REST gives 200; live ticks may append more). */
-export const TF_SERIES_KEEP = 260;
+/** Candles kept on an attached bias-timeframe series (REST gives 300; live ticks may append more). */
+export const TF_SERIES_KEEP = 360;
 /** Clock samples (frame `ts` minus local receive time) kept for the exchange-clock estimate. */
 const CLOCK_SAMPLES = 32;
 const VENUES: ReadonlySet<string> = new Set(VENUE_ORDER);
@@ -169,7 +170,7 @@ const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !
 
 /**
  * Live data for one contract in the Inspection Drawer:
- *  - REST hydrate from /api/contract/[symbol] (200 × Min1, ticker, contract size, last 100 trades)
+ *  - REST hydrate from /api/contract/[symbol] (300 × Min1, ticker, contract size, last 100 trades)
  *  - MEXC WS (the app's single shared socket, lib/mexcSocket.ts): push.kline Min1, push.deal (raw,
  *    unaggregated trades -> 10S and 1S candles) and push.ticker for this symbol. The feed only
  *    LISTENS. The focus owner (useScanner -> mexcSocket.setFocus) sends the sub/unsub frames, so
@@ -228,10 +229,13 @@ export class ContractFeed {
 
   readonly symbol: string;
   private readonly seed: ContractSeed | null;
+  /** The exchange this coin belongs to. Its own history is never doubted or converted. */
+  private readonly own: Market;
 
   // No parameter properties: the tests run with Node's type stripping, which rejects them.
   constructor(symbol: string, seed: ContractSeed | null = null) {
     this.symbol = symbol;
+    this.own = coinVenue(symbol) ?? "MEXC";
     this.seed = seed;
     if (seed) this.cs = estimateContractSize(seed.amount24, seed.volume24, seed.lastPrice);
     this.snap = {
@@ -317,7 +321,7 @@ export class ContractFeed {
       if (this.snap.ws === s) return;
       this.snap = { ...this.snap, ws: s };
       this.emit();
-    });
+    }, this.symbol);
     this.flushTimer = setInterval(() => this.flush(), FLUSH_MS);
     this.scheduleSecond();
   }
@@ -434,11 +438,12 @@ export class ContractFeed {
             isObj(a) && a.outcome === "unlisted" && typeof a.source === "string" && VENUES.has(a.source) ? [a.source as VenueId] : [],
           )
         : [];
-    if (serverUnlisted.length === VENUES.size) {
+    if (this.own === "MEXC" && serverUnlisted.length === VENUES.size) {
       if (!refill) this.goLive(); // every venue answered "not listed": nothing the browser can add
       return;
     }
-    const fb = await fetchContractInBrowser(this.symbol, this.mexcPrice(), serverUnlisted).catch(() => null);
+    // (Only MEXC coins have stand-ins elsewhere.)
+    const fb = this.own === "MEXC" ? await fetchContractInBrowser(this.symbol, this.mexcPrice(), serverUnlisted).catch(() => null) : null;
     if (!this.running || this.abort !== ctrl) return;
     if (fb?.detail) {
       this.accept(fb.detail);
@@ -456,7 +461,7 @@ export class ContractFeed {
 
   /** Another venue can list a different coin under this ticker. MEXC's own history is never doubted. */
   private sameCoin(d: ContractDetail): boolean {
-    if ((d.source ?? "MEXC") === "MEXC") return true;
+    if ((d.source ?? "MEXC") === this.own) return true;
     return plausiblePrice(d.klines[d.klines.length - 1]?.close ?? d.ticker.lastPrice, this.mexcPrice());
   }
 
@@ -485,8 +490,8 @@ export class ContractFeed {
     if (this.wasOpen) this.gap = null; // still disconnected: the reopen fetches again
     // Another venue's history only fills the gap: what MEXC streamed around it stays, and so does the
     // source on display when that is MEXC.
-    if (gap && this.cs && source !== "MEXC" && this.snap.status === "ready") {
-      if (this.mode !== "MEXC") this.mode = source;
+    if (gap && this.cs && source !== this.own && this.snap.status === "ready") {
+      if (this.mode !== this.own) this.mode = source;
       this.applyDetail({ ...(detail.volumeUnit === "base" ? inContracts(detail, this.cs) : detail), source }, gap);
       return;
     }
@@ -559,7 +564,7 @@ export class ContractFeed {
 
   /** Learns MEXC's contract size from the live stream (fallback / live-only modes). */
   private observeCs(usd: unknown, contracts: unknown, price: unknown) {
-    if (this.cs || this.mode === "MEXC") return;
+    if (this.cs || this.mode === this.own) return;
     const cs = estimateContractSize(usd, contracts, price);
     if (!cs) return;
     this.cs = cs;
@@ -641,7 +646,7 @@ export class ContractFeed {
     // No frame has told the exchange's time yet: the server's is closer than a device clock that may be off.
     const off = detail.generatedAt - Date.now();
     if (!this.clockSamples.length && Math.abs(off - this.clockOffset) > 30_000) this.clockOffset = off;
-    const venue = (detail.source ?? "MEXC") !== "MEXC";
+    const venue = (detail.source ?? "MEXC") !== this.own;
     // REST is the base. Live Min1 candles newer than it are merged back on top: any for a later
     // minute (push.kline or built from live trades), and a push.kline for the same last minute.
     const live = this.min1;
@@ -711,7 +716,7 @@ export class ContractFeed {
 
     this.ticker = { ...detail.ticker, ...(this.ticker ?? {}) };
     this.syncTickerPrice();
-    const shown = gap && venue && this.mode === "MEXC" && this.snap.detail ? this.snap.detail : detail;
+    const shown = gap && venue && this.mode === this.own && this.snap.detail ? this.snap.detail : detail;
     this.snap = {
       ...this.snap,
       status: "ready",

@@ -1,5 +1,6 @@
 "use client";
 
+import { coinName } from "@/lib/coinId";
 import { fmtClock } from "@/lib/format";
 import type { WsStatus } from "@/lib/types";
 import { Kbd, cx } from "./ui/primitives";
@@ -58,7 +59,7 @@ export function StatusBar({
       )}
       {focusSymbol && (
         <span className="text-alert" data-testid="focus-mode">
-          FOCUS {focusSymbol.replace(/_USDT$/, "")} · SCANNER PAUSED
+          FOCUS {coinName(focusSymbol)} · SCANNER PAUSED
         </span>
       )}
       {audioLocked && <span className="text-alert">AUDIO LOCKED · CLICK ANYWHERE OR PRESS TEST</span>}

@@ -11,6 +11,7 @@ import {
   useFeedSources,
   useFormationHighlightsSetting,
   useMacdSetting,
+  useOverlays,
   useSmoothSetting,
   useThemeSetting,
 } from "@/hooks/useAppSettings";
@@ -20,6 +21,7 @@ import { useFormationHighlights } from "@/hooks/useFormationHighlights";
 import { useTfCandles, useTfPending } from "@/hooks/useTfCandles";
 import { playLongLiqPing, playShortLiqPing, unlockAudio } from "@/lib/audio";
 import { calculateBiasScore, type BiasDeal, type BiasLiq, type BiasResult } from "@/lib/biasScore";
+import { coinName, coinVenue, MARKET_LABEL, tradeUrl, type Market } from "@/lib/coinId";
 import { averageTrueRange, detectChartFormation, type Formation } from "@/lib/formations";
 import { CHART_TF_MS, CHART_TIMEFRAMES, isSubMinute, tfLabel, type ChartTf } from "@/lib/timeframes";
 import type { ContractFeed, ContractSeed, ContractSnapshot } from "@/lib/contractFeed";
@@ -32,9 +34,11 @@ import type { ContractTicker, HistorySource } from "@/lib/types";
 import { DirectionalBiasBar } from "./DirectionalBiasBar";
 import { ContractLookup } from "./ContractLookup";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { IndicatorsPanel } from "./IndicatorsPanel";
 import { LiquidationsPanel } from "./LiquidationsPanel";
 import { LoadingLine } from "./LoadingLine";
 import { MicroChart } from "./MicroChart";
+import { StarButton } from "./StarButton";
 import {
   DataSourcesSection,
   openSettings,
@@ -174,15 +178,18 @@ function PriceStrip({
   priceScale,
   live,
   source,
+  own,
 }: {
   ticker: ContractTicker | null;
   priceScale: number | null;
   live: ContractFeed | null;
   source: HistorySource | null;
+  own: Market;
 }) {
   const fmt = useMemo(() => makePriceFormatter(t?.lastPrice ?? 0, priceScale), [t?.lastPrice, priceScale]);
   const change = t ? t.riseFallRate * 100 : null;
-  const funding = t ? t.fundingRate * 100 : null;
+  // Mark, index and some funding rates are only known for MEXC's own coins.
+  const funding = t && (own === "MEXC" || t.fundingRate !== 0) ? t.fundingRate * 100 : null;
   return (
     <div
       data-testid="drawer-price-row"
@@ -199,13 +206,13 @@ function PriceStrip({
           {fmtPct(change)} <span className="text-fg-3">24h</span>
         </div>
       </div>
-      {source && <HistorySourceTag source={source} />}
+      {source && <HistorySourceTag source={source} own={own} />}
       <div
         data-testid="drawer-stats-grid"
         className="num grid min-w-0 grid-cols-2 grid-rows-2 gap-x-2.5 gap-y-0.5 text-right text-[10px] leading-tight tabular-nums sm:gap-x-5 sm:gap-y-1 sm:text-[11px]"
       >
-        <MetaCell stat="mark" short="MRK" long="Mark" value={t ? fmt(t.fairPrice) : "—"} />
-        <MetaCell stat="index" short="IDX" long="Index" value={t ? fmt(t.indexPrice) : "—"} />
+        <MetaCell stat="mark" short="MRK" long="Mark" value={t && own === "MEXC" ? fmt(t.fairPrice) : "—"} />
+        <MetaCell stat="index" short="IDX" long="Index" value={t && own === "MEXC" ? fmt(t.indexPrice) : "—"} />
         <MetaCell
           stat="funding"
           short="FND"
@@ -219,30 +226,29 @@ function PriceStrip({
   );
 }
 
-const HIST_TITLE: Record<HistorySource, string> = {
-  MEXC: "Chart history from MEXC REST; live updates from the MEXC WebSocket",
-  BYBIT: "MEXC REST unavailable: chart history (60m candles, recent trades) from Bybit; live updates from the MEXC WebSocket",
-  BINANCE: "MEXC REST unavailable: chart history from Binance Futures; live updates from the MEXC WebSocket",
-  OKX: "MEXC REST unavailable: chart history from OKX; live updates from the MEXC WebSocket",
-  GATE: "MEXC REST unavailable: chart history from Gate.io; live updates from the MEXC WebSocket",
-  LIVE: "No REST history available (MEXC blocked, not listed elsewhere): the chart builds from the live MEXC WebSocket",
-};
+/** Where the chart's history comes from; `own` is the exchange the coin belongs to. */
+function historyTitle(source: HistorySource, own: Market): string {
+  const live = MARKET_LABEL[own];
+  if (source === "LIVE") return `No history available: the chart builds from ${live}'s live prices`;
+  if (source === own) return `Chart history and live prices from ${live}`;
+  return `${live} history unavailable: chart history from ${MARKET_LABEL[source]}, live prices from ${live}`;
+}
 
 /** 10px monospace tag naming where the drawer's history came from. Amber when running on live data only. */
-function HistorySourceTag({ source }: { source: HistorySource }) {
+function HistorySourceTag({ source, own }: { source: HistorySource; own: Market }) {
   const live = source === "LIVE";
   return (
     <span
       data-testid="hist-source"
       data-source={source}
-      title={HIST_TITLE[source]}
+      title={historyTitle(source, own)}
       className={cx(
         // On narrow phones the stats grid needs the room, so the tag steps aside.
         "hidden shrink-0 whitespace-nowrap rounded-[2px] border px-1 font-mono text-[10px] leading-[14px] tabular-nums min-[412px]:block",
         live ? "border-alert text-alert" : "border-line text-fg-3",
       )}
     >
-      {live ? "MEXC LIVE ONLY" : `HIST: ${source}`}
+      {live ? `${own} LIVE ONLY` : `HIST: ${source}`}
     </span>
   );
 }
@@ -285,16 +291,12 @@ function CopySymbol({ symbol }: { symbol: string }) {
   );
 }
 
-/** Drawer cog: theme, shared alert volume (+ Long/Short audition), chart overlay, smoothing, background price. */
+/** Drawer cog: theme, shared alert volume (+ Long/Short audition), smoothing, background price, liquidation sources. */
 function DrawerSettings() {
   const [theme, setTheme] = useThemeSetting();
   const { auditionVolume } = useAudioVolume();
-  const [liqOverlay, setLiqOverlay] = useLiqOverlaySetting();
   const [smooth, setSmooth] = useSmoothSetting();
   const [bgPrice, setBgPrice] = useBgPriceSetting();
-  const [formations, setFormations] = useChartFormationsSetting();
-  const [macd, setMacd] = useMacdSetting();
-  const [highlights, setHighlights] = useFormationHighlightsSetting();
   const audition = async (side: "LONG" | "SHORT") => {
     await unlockAudio(); // a click is a user gesture: also unlocks live pings
     // While muted, preview at the remembered level so the tone can still be heard.
@@ -324,23 +326,11 @@ function DrawerSettings() {
         </SettingsAction>
       </SettingsRow>
       <SettingsDivider />
-      <SettingsRow label="Chart liqs" hint="Liquidation bars over the volume bars (purple = longs, yellow = shorts)">
-        <SettingsSwitch label="Chart liquidations overlay" testId="set-liq-overlay" checked={liqOverlay} onChange={setLiqOverlay} />
-      </SettingsRow>
       <SettingsRow label="Smoothing" hint="Gap-free Heikin-Ashi candles on 10S / 1S (prices stay exact)">
         <SettingsSwitch label="Candle smoothing" testId="set-smooth" checked={smooth} onChange={setSmooth} />
       </SettingsRow>
       <SettingsRow label="BG price" hint="Large live price watermark behind the candles">
         <SettingsSwitch label="Background price watermark" testId="set-bg-price" checked={bgPrice} onChange={setBgPrice} />
-      </SettingsRow>
-      <SettingsRow label="MACD" hint="MACD histogram (12, 26, 9) under the volume bars, with regular and hidden divergences. 1M and longer">
-        <SettingsSwitch label="MACD" testId="set-macd" checked={macd} onChange={setMacd} />
-      </SettingsRow>
-      <SettingsRow label="Chart Formations" hint="Detected wedge / triangle / channel rails and the bias-weighted breakout estimate">
-        <SettingsSwitch label="Chart formations" testId="set-formations" checked={formations} onChange={setFormations} />
-      </SettingsRow>
-      <SettingsRow label="Formation highlights" hint="Turn timeframe buttons gold where price is inside a formation, with a faded glow where it has broken out">
-        <SettingsSwitch label="Formation highlights" testId="set-formation-highlights" checked={highlights} onChange={setHighlights} />
       </SettingsRow>
       <SettingsDivider />
       <DataSourcesSection testIdPrefix="drawer-src" />
@@ -410,6 +400,7 @@ export function ContractDrawer({
   }, []);
 
   const wsOk = feed.ws === "open";
+  const venue = coinVenue(symbol);
 
   return (
     <aside
@@ -423,19 +414,20 @@ export function ContractDrawer({
       {/* Swiping over the bar must not scroll the boards behind it. */}
       <header className="relative flex h-[44px] shrink-0 touch-none items-center gap-2 border-b border-line px-2 sm:px-3">
         <h2 id="drawer-title" className="num truncate text-[13px] font-semibold" data-testid="drawer-symbol">
-          {symbol.replace(/_USDT$/, "")}
-          <span className="hidden font-normal text-fg-3 min-[360px]:inline">_USDT</span>
+          {coinName(symbol)}
+          <span className="hidden font-normal text-fg-3 min-[400px]:inline">_USDT</span>
         </h2>
-        <CopySymbol symbol={symbol} />
+        <StarButton symbol={symbol} className="-mx-1 h-8 w-7 shrink-0" />
+        <CopySymbol symbol={`${coinName(symbol)}_USDT`} />
         {/* "Perp" yields its slot to the lookup on narrow screens. */}
         <span className="hidden sm:contents">
-          <Badge>Perp</Badge>
+          <Badge>{venue ? MARKET_LABEL[venue] : "Perp"}</Badge>
         </span>
         {feed.status !== "error" && (
           <span
             className={cx("h-1.5 w-1.5 shrink-0", wsOk ? "bg-gain" : "blink bg-alert")}
-            title={`MEXC stream: ${feed.ws}`}
-            aria-label={`MEXC stream ${feed.ws}`}
+            title={`${MARKET_LABEL[venue ?? "MEXC"]} stream: ${feed.ws}`}
+            aria-label={`${MARKET_LABEL[venue ?? "MEXC"]} stream ${feed.ws}`}
           />
         )}
         {/* Jump straight to another contract; the drawer swaps coins and Close returns to the boards. */}
@@ -449,7 +441,7 @@ export function ContractDrawer({
           className="min-w-[4.5rem] flex-1 sm:max-w-[11rem]"
         />
         <a
-          href={`https://futures.mexc.com/exchange/${encodeURIComponent(symbol)}`}
+          href={tradeUrl(symbol)}
           target="_blank"
           rel="noopener noreferrer"
           className="ml-auto inline-flex h-7 shrink-0 items-center rounded-[3px] border border-line px-2 text-[11px] text-fg-2 hover:text-fg"
@@ -517,6 +509,7 @@ function InspectorBody({
   const [bgPrice] = useBgPriceSetting();
   const [formationsOn] = useChartFormationsSetting();
   const [macdOn] = useMacdSetting();
+  const { active: overlays } = useOverlays();
   const [tf, setTf] = useChartTimeframe();
   const { enabled: sources } = useFeedSources();
   const liqs = useCrossExchangeLiquidations(symbol, feed.detail?.baseCoin, {
@@ -578,7 +571,7 @@ function InspectorBody({
   return (
     <>
       {/* Price + 2x2 ticker strip (single row at all widths) */}
-      <PriceStrip ticker={feed.ticker} priceScale={feed.detail?.priceScale ?? null} live={live} source={feed.source ?? null} />
+      <PriceStrip ticker={feed.ticker} priceScale={feed.detail?.priceScale ?? null} live={live} source={feed.source ?? null} own={coinVenue(symbol) ?? "MEXC"} />
 
       {/* Bias */}
       <div className="border-b border-line px-2 pb-3 pt-2.5 sm:px-3">
@@ -607,6 +600,8 @@ function InspectorBody({
           bgPrice={bgPrice}
           smooth={smooth}
           macd={macdOn}
+          overlays={overlays}
+          indicators={<IndicatorsPanel />}
           liqOverlay={liqOverlay}
           liquidations={liqs.history}
           live={live}
@@ -656,7 +651,7 @@ function AlertChips({ symbol, all }: { symbol: string; all: readonly PriceAlert[
   const chip = "inline-flex h-6 items-center gap-1.5 rounded-[3px] border border-line px-2 hover:border-line-strong hover:bg-row-hover";
   const chips = (list: readonly PriceAlert[]) =>
     list.map((a) => {
-      const coin = a.symbol === symbol ? "" : a.symbol.replace(/_USDT$/, "");
+      const coin = a.symbol === symbol ? "" : coinName(a.symbol);
       return (
         <button
           key={a.id}

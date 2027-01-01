@@ -1,4 +1,7 @@
+import { coinVenue, parseCoinId } from "@/lib/coinId";
 import { MexcError } from "@/lib/mexc";
+import { venueCoins, venueDetail, venueKlines } from "@/lib/server/markets";
+import type { ContractDetail, ContractKline } from "@/lib/types";
 import {
   fetchContractWithFallback,
   fetchKlinesWithFallback,
@@ -85,12 +88,15 @@ export async function GET(req: Request, ctx: { params: Promise<{ symbol: string 
   const { symbol } = await ctx.params;
   // No decodeURIComponent: the router decodes once; a second decode would accept %255F-style smuggling.
   // The raw path must match too: SOL%5FUSDT would get a CDN entry of its own.
-  if (!isContractSymbol(symbol) || !new URL(req.url).pathname.endsWith(`/${symbol}`)) {
+  const venue = coinVenue(symbol);
+  if (!(venue || isContractSymbol(symbol)) || !new URL(req.url).pathname.endsWith(`/${symbol}`)) {
     return jsonError(400, "Invalid symbol", "Use an uppercase USDT-M symbol like SOL_USDT", { "Cache-Control": CACHE_400 });
   }
 
   const wait = limiter.take(clientKey(req));
   if (wait > 0) return tooMany(wait);
+
+  if (venue) return venueResponse(symbol, tf);
 
   if ((await contractListing(symbol)) === "unlisted") {
     return jsonError(404, "Contract not found", `${symbol} is not an active MEXC contract`, { "Cache-Control": CACHE_404 });
@@ -115,6 +121,33 @@ export async function GET(req: Request, ctx: { params: Promise<{ symbol: string 
       return jsonError(404, "Contract not found", `${symbol} is not an active MEXC contract`, { "Cache-Control": CACHE_404 });
     }
     console.warn(`[api/contract] ${symbol}: cascade failed: ${err instanceof Error ? err.message : String(err)}`);
+    return jsonError(502, "Upstream unavailable", "Upstream error");
+  }
+}
+
+const venueMemo = new Map<string, { at: number; ttl: number; p: Promise<ContractDetail | ContractKline[] | null> }>();
+
+/** A coin of another exchange ("XMR_USDT.OKX"): that exchange's own history, with no stand-ins. */
+async function venueResponse(id: string, tf: BiasTimeframe): Promise<Response> {
+  const { base, market } = parseCoinId(id)!;
+  if (market === "MEXC") return jsonError(400, "Invalid symbol");
+  try {
+    if (!(await venueCoins(market)).has(base)) return jsonError(404, "Contract not found", `${base} is not listed there`, { "Cache-Control": CACHE_404 });
+    const now = Date.now();
+    const key = `${id}|${tf}`;
+    let hit = venueMemo.get(key);
+    if (!hit || now - hit.at >= hit.ttl) {
+      for (const [k, v] of venueMemo) if (now - v.at >= v.ttl) venueMemo.delete(k);
+      hit = { at: now, ttl: isShortTimeframe(tf) ? DETAIL_MEMO_MS : 10_000, p: tf === "1m" ? venueDetail(id) : venueKlines(market, base, tf) };
+      venueMemo.set(key, hit);
+      hit.p.catch(() => venueMemo.delete(key));
+    }
+    const r = await hit.p;
+    if (!r || (Array.isArray(r) && !r.length)) return jsonError(502, "Upstream unavailable", "No candles");
+    const body = Array.isArray(r) ? { symbol: id, tf, source: market, volumeUnit: "contracts", klines: r, generatedAt: Date.now() } : r;
+    return Response.json(body, { headers: { "Cache-Control": tf === "1m" ? CACHE_OK : isShortTimeframe(tf) ? CACHE_TF_SHORT : CACHE_TF_LONG } });
+  } catch (err) {
+    console.warn(`[api/contract] ${id} ${tf}: ${err instanceof Error ? err.message : String(err)}`);
     return jsonError(502, "Upstream unavailable", "Upstream error");
   }
 }

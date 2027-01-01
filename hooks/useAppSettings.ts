@@ -1,6 +1,9 @@
 "use client";
 
 import { useCallback, useMemo } from "react";
+import { BREAKOUT_TFS_KEY, BREAKOUT_TFS, parseBreakoutTfs, type BreakoutTf } from "@/lib/breakoutAlerts";
+import { chosenMarkets, MARKETS, MARKETS_KEY, parseMarkets, type Market, type MarketMode } from "@/lib/coinId";
+import { parseOverlayParams, type ActiveOverlays, type OverlayId } from "@/lib/indicators";
 import { isSourceId, SOURCE_IDS, type SourceId } from "@/lib/liqSources";
 import { safeJsonParse } from "@/lib/sanitize";
 import { CHART_TIMEFRAMES, DEFAULT_BIAS_TF, type ChartTf } from "@/lib/timeframes";
@@ -140,6 +143,59 @@ export const useChartFormationsSetting = () => useBoolSetting(CHART_FORMATIONS_K
 
 /** MACD strip under the volume bars, with divergences. Default OFF. */
 export const useMacdSetting = () => useBoolSetting("mexc_chart_macd", false);
+
+/** EMA, SMA and Bollinger Bands over the candles. Default OFF. */
+export function useOverlays() {
+  const [ema, setEma] = useBoolSetting("mexc_ind_ema", false);
+  const [sma, setSma] = useBoolSetting("mexc_ind_sma", false);
+  const [bb, setBb] = useBoolSetting("mexc_ind_bb", false);
+  const [emaRaw, setEmaRaw] = usePersistentRaw("mexc_ind_ema_len");
+  const [smaRaw, setSmaRaw] = usePersistentRaw("mexc_ind_sma_len");
+  const [bbRaw, setBbRaw] = usePersistentRaw("mexc_ind_bb_len");
+  const active = useMemo<ActiveOverlays>(
+    () => ({
+      ...(ema && { ema: parseOverlayParams("ema", emaRaw) }),
+      ...(sma && { sma: parseOverlayParams("sma", smaRaw) }),
+      ...(bb && { bb: parseOverlayParams("bb", bbRaw) }),
+    }),
+    [ema, sma, bb, emaRaw, smaRaw, bbRaw],
+  );
+  const switches = { ema: setEma, sma: setSma, bb: setBb };
+  const raws = { ema: setEmaRaw, sma: setSmaRaw, bb: setBbRaw };
+  return {
+    active,
+    toggle: (id: OverlayId, on: boolean) => switches[id](on),
+    setParams: (id: OverlayId, v: readonly number[]) => raws[id](JSON.stringify(v)),
+  };
+}
+
+/** Breakout alerts for starred coins: the chosen timeframes (none = off, the default). */
+export function useBreakoutTfs() {
+  const [raw, setRaw] = usePersistentRaw(BREAKOUT_TFS_KEY);
+  const tfs = parseBreakoutTfs(raw);
+  return {
+    tfs,
+    raw: tfs.join(),
+    toggle: (t: BreakoutTf) => setRaw(BREAKOUT_TFS.filter((x) => (x === t) !== tfs.includes(x)).join()),
+  };
+}
+
+/** Exchanges the boards list coins from. Default: all. */
+export function useMarkets() {
+  const [raw, setRaw] = usePersistentRaw(MARKETS_KEY);
+  const choice = useMemo(() => parseMarkets(raw), [raw]);
+  return {
+    choice,
+    chosen: chosenMarkets(choice),
+    setMode: (mode: MarketMode) => setRaw(JSON.stringify({ ...choice, mode })),
+    /** Toggles an exchange of "several" (the last one stays), or chooses the one of "one". */
+    pick: (m: Market) => {
+      if (choice.mode === "one") return setRaw(JSON.stringify({ ...choice, one: m }));
+      const several = MARKETS.filter((x) => (x === m) !== choice.several.includes(x));
+      if (several.length) setRaw(JSON.stringify({ ...choice, several }));
+    },
+  };
+}
 
 /** Gold timeframe buttons where an unbroken formation is found. Off also stops the background checks. Default ON. */
 export const useFormationHighlightsSetting = () => useBoolSetting("mexc_formation_highlights", true);

@@ -25,12 +25,12 @@ const M = Math.floor(Date.now() / MIN) * MIN - 3 * MIN; // the minute the connec
 
 const socket = mexcSocket as unknown as {
   status: SocketStatus;
-  statusListeners: Set<(s: SocketStatus) => void>;
+  statusListeners: Set<{ fn: (s: SocketStatus) => void }>;
   listeners: Set<(m: MexcMessage) => void>;
 };
 const status = (s: SocketStatus) => {
   socket.status = s;
-  for (const fn of socket.statusListeners) fn(s);
+  for (const l of socket.statusListeners) l.fn(s);
 };
 const push = (channel: string, data: unknown, ts?: number) => {
   for (const fn of socket.listeners) fn({ channel, symbol: SYM, data, ts });

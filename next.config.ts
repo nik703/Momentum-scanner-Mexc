@@ -15,6 +15,11 @@ const CONNECT_SRC = [
   "wss://contract.mexc.com",
   "wss://fstream.binance.com",
   "wss://stream.bybit.com",
+  // Coins listed from other exchanges: live prices.
+  "wss://api.hyperliquid.xyz",
+  "wss://open-api-swap.bingx.com",
+  "wss://ws-api-futures.kucoin.com",
+  "wss://ws-contract.weex.com",
   "https://www.okx.com", // OKX ctVal + drawer history fallback
   "https://api.bybit.com", // drawer history fallback (browser tier)
   "https://fapi.binance.com", // drawer history fallback (browser tier)

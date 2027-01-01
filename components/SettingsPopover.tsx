@@ -45,16 +45,22 @@ function CogIcon() {
  * capture-phase window listener runs before the app's bubble-phase Escape handler (which closes
  * the Contract Inspection Drawer) and stops the event there, so the drawer stays open. A second
  * Escape then reaches the drawer. A field with an unsaved edit (data-unsaved) comes before both:
- * its Escape only reverts the edit. The panel always ends with the source-repository link.
+ * its Escape only reverts the edit. The cog's panel ends with the source-repository link.
  */
 export function SettingsPopover({
   label,
   children,
   testId,
+  icon,
+  align = "right",
 }: {
   label: string;
   children: ReactNode;
   testId: string;
+  /** Instead of the cog; the panel then has no repository link. */
+  icon?: ReactNode;
+  /** "left": the panel hangs from the left edge of the nearest positioned ancestor. */
+  align?: "right" | "left";
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -107,7 +113,7 @@ export function SettingsPopover({
   }, [open]);
 
   return (
-    <div ref={rootRef} className="relative shrink-0" data-testid={testId}>
+    <div ref={rootRef} className={cx("shrink-0", align === "right" && "relative")} data-testid={testId}>
       <button
         ref={triggerRef}
         type="button"
@@ -123,7 +129,7 @@ export function SettingsPopover({
           open ? "bg-row-hover text-fg" : "text-fg-2 hover:text-fg",
         )}
       >
-        <CogIcon />
+        {icon ?? <CogIcon />}
       </button>
       {open && (
         <div
@@ -133,10 +139,13 @@ export function SettingsPopover({
           aria-label={label}
           data-testid={`${testId}-panel`}
           // Capped to the viewport (the drawer cog holds ~20 rows) and scrollable inside.
-          className="num absolute right-0 top-full z-[60] mt-1 max-h-[calc(100dvh-96px)] w-[256px] overflow-y-auto overscroll-contain rounded-[3px] border border-line bg-panel py-1 text-[11.5px] tabular-nums"
+          className={cx(
+            "num absolute top-full z-[60] mt-1 max-h-[calc(100dvh-96px)] w-[256px] overflow-y-auto overscroll-contain rounded-[3px] border border-line bg-panel py-1 text-[11.5px] tabular-nums",
+            align === "left" ? "left-0" : "right-0",
+          )}
         >
           {children}
-          <div className="flex items-baseline gap-2 px-2.5 pb-0.5 pt-1.5" data-section="repo">
+          {!icon && <div className="flex items-baseline gap-2 px-2.5 pb-0.5 pt-1.5" data-section="repo">
             <a
               href={REPO_URL}
               target="_blank"
@@ -151,7 +160,7 @@ export function SettingsPopover({
             <span className="num text-[10px] text-fg-3" data-testid={`${testId}-version`}>
               v{process.env.NEXT_PUBLIC_APP_VERSION}
             </span>
-          </div>
+          </div>}
         </div>
       )}
     </div>

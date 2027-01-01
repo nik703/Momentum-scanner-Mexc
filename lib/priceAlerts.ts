@@ -1,3 +1,4 @@
+import { isCoinId } from "./coinId.ts";
 import { finiteNum, priceNum, safeJsonParse } from "./sanitize.ts";
 
 /**
@@ -26,7 +27,7 @@ function parseAlert(v: unknown): PriceAlert | null {
   const a = v as Partial<Record<keyof PriceAlert, unknown>>;
   const price = priceNum(a.price);
   const at = finiteNum(a.at);
-  if (typeof a.id !== "string" || a.id.length > 64 || typeof a.symbol !== "string" || !/^[A-Z0-9_]{1,30}$/.test(a.symbol)) return null;
+  if (typeof a.id !== "string" || a.id.length > 64 || typeof a.symbol !== "string" || !isCoinId(a.symbol)) return null;
   if (price === null || at === null || typeof a.text !== "string" || !/^[\d.,]{1,24}$/.test(a.text)) return null;
   if (a.dir !== 1 && a.dir !== -1 && a.dir !== 0) return null;
   return { id: a.id, symbol: a.symbol, price, text: a.text, dir: a.dir, at };

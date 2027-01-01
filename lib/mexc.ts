@@ -265,7 +265,7 @@ export async function fetchMin15(symbol: string, limit: number, signal: AbortSig
 }
 
 /**
- * Candles for one bias timeframe (vol = contracts, amount = USDT). Native MEXC intervals return 200
+ * Candles for one bias timeframe (vol = contracts, amount = USDT). Native MEXC intervals return 300
  * candles; 3m and 12h fetch 180 × Min1 / Hour4 and fold 3:1. Throws MexcError / UpstreamError.
  */
 export async function fetchContractKlines(symbol: string, tf: BiasTimeframe, timeoutMs = UPSTREAM_TIMEOUT_MS): Promise<ContractKline[]> {
@@ -276,7 +276,7 @@ export async function fetchContractKlines(symbol: string, tf: BiasTimeframe, tim
 }
 
 /**
- * Ticker + 200×Min1 klines (+ recent trades, and contract detail for contract size), fetched in parallel.
+ * Ticker + 300×Min1 klines (+ recent trades, and contract detail for contract size), fetched in parallel.
  * Throws MexcError / UpstreamError; `.notFound` is true when the contract does not exist.
  */
 export async function fetchContractDetail(symbol: string, timeoutMs = UPSTREAM_TIMEOUT_MS): Promise<ContractDetail> {

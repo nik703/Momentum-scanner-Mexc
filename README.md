@@ -1,11 +1,12 @@
 # MEXC Futures Momentum Scanner
 
-A real-time scanner for **MEXC USDT-M perpetual futures**. It ranks the biggest gainers and losers over the last 15 minutes, 30 minutes or hour, shows how each coin's volume compares with the period before, and opens any contract in a live chart with cross-exchange liquidations.
+A real-time scanner for **USDT perpetual futures**, on MEXC and nine other big exchanges. It ranks the biggest gainers and losers over the last 15 minutes, 30 minutes or hour, shows how each coin's volume compares with the period before, and opens any contract in a live chart with cross-exchange liquidations.
 
 **Live:** https://momentum-scanner-mexc.vercel.app
 
 - No accounts, API keys, database or environment variables to set up.
-- Prices stream from MEXC straight to your browser.
+- Lists coins from ten exchanges, or just the ones you choose.
+- Prices stream from the exchanges straight to your browser.
 - Built with Next.js, React, TypeScript and Tailwind. The chart is hand-drawn on `<canvas>`, with no chart library.
 
 **Contents:** [Using it](#using-it) · [Run it yourself](#run-it-yourself) · [How it works](#how-it-works) · [How the numbers are calculated](#how-the-numbers-are-calculated) · [Liquidation sources](#liquidation-sources) · [When MEXC's REST API is blocked](#when-mexcs-rest-api-is-blocked) · [Security](#security) · [Visitor statistics](#visitor-statistics) · [Code map](#code-map)
@@ -14,16 +15,18 @@ A real-time scanner for **MEXC USDT-M perpetual futures**. It ranks the biggest 
 
 ### Leaderboards
 
-Top Gainers and Top Losers cover the 150 MEXC contracts with the highest 24h turnover.
+Top Gainers and Top Losers cover the 150 MEXC contracts with the highest 24h turnover, and up to 100 coins more from nine other exchanges. See [which coins are listed](#which-coins-are-listed). A small grey name marks a coin that comes from another exchange.
 
 | Control | What it does |
 | --- | --- |
+| **☆** | Adds the coin to your watchlist, or removes it. Also next to the coin's name on its page. |
+| **★ WATCHLIST** (just ★ on smaller screens) | Shows your starred coins above the boards, biggest move first. Filters and search don't hide them. |
 | **15M / 30M / 1H** | The window for price move, volume % and volume $. |
 | **24H VOL** | Hides contracts below $1M, $5M or $25M of 24h turnover, then re-ranks the rest. |
 | **FORM** | Shows only contracts inside a [chart formation](#chart-formations) on the current window that hasn't broken out. |
 | **+VOL %** | Hides contracts whose volume % is negative on the current window, then re-ranks the rest. |
 | **Vol % column header** | Sorts the rows shown in that table by volume change: highest first, lowest first, then back to price move. Rank numbers don't change. |
-| **Search** | Filters the boards as you type, and looks up any active MEXC contract, including those outside the top 150. Enter with no match tries the symbol as typed. Prices in the list are live from MEXC; one that hasn't arrived yet is grey. |
+| **Search** | Filters the boards as you type, and looks up any active MEXC contract, including those outside the top 150, and coins only other exchanges list. Enter with no match tries the symbol as typed. Prices in the list are live; one that hasn't arrived yet is grey. |
 
 Tap a row or a search result to open the contract.
 
@@ -31,18 +34,35 @@ A thin line under the top bar shows work in progress: green while data loads, go
 
 **Top 10 alerts.** A chime plays and a `NEW` badge shows for 15 seconds when a contract enters the top 10 of either board. See [alert rules](#top-10-alerts) for what counts as an entry.
 
+**Watchlist.** Up to 30 coins, saved in this browser.
+
+### Which coins are listed
+
+**Coins from** in the main page's settings decides it:
+
+| Choice | Coins |
+| --- | --- |
+| **All** (default) | MEXC's top 150, plus up to 100 coins that aren't among them, from Binance, OKX, Bybit, Bitget, Gate.io, Hyperliquid, BingX, KuCoin and WEEX |
+| **Several** | The same, from the exchanges you pick |
+| **One** | That exchange's 150 most traded coins |
+
+- Each coin is listed once. Outside MEXC's own, it comes from the first exchange in the order above that trades at least a third of what the most active one does, so an exchange with much more volume wins.
+- Coins under $1M of 24h turnover there are left out. The turnover is what each exchange reports; nobody can check it independently.
+- Prices, volumes, charts and alerts of a coin all come from its own exchange. Mark and index prices are only shown for MEXC's.
+- An exchange that doesn't answer is skipped, and named in the settings.
+
 ### Contract page
 
 A 520px side panel on desktop, full screen on phones.
 
-- **Header:** copy the symbol, search for another coin, or open the contract on MEXC with `Trade ↗`.
+- **Header:** copy the symbol, search for another coin, or star it, or open the contract on its exchange with `Trade ↗`.
 - **Price strip:** live price, 24h change, mark, index, funding and 24h turnover. A `HIST` tag names the exchange that supplied the coin's first load of history (hidden on very narrow screens).
 - **Timeframes:** `1W 1D 12H 4H 1H 30M 15M 5M 3M 1M 10S 1S`. One choice drives the chart, the flow bias and formation detection. A gold button marks a timeframe where price is inside a formation that hasn't broken out; a faded gold glow marks one that has.
 - **Flow bias:** a score from −50 (bearish) to +50 (bullish) over the last 15 candles of the chosen timeframe.
 - **Formations:** detected wedges, triangles, channels and ranges, with an estimated breakout target, or `BROKE OUT ↑` / `↓` once price has left the pattern.
 - **Chart:** drag in any direction to move around, including past the newest candle. Scroll, pinch or use `−` / `+` to zoom, and drag the price axis to stretch it (double-click it to undo). `Live ⇥` or `Auto ↕` returns to the normal view; `100%` also resets the zoom to 36 candles.
 - **Crosshair:** dashed lines with the price and time. Move the mouse over the chart; on a phone, tap or press and hold the chart, then drag to move it, and tap again to hide it.
-- **MACD:** an optional histogram under the volume bars, turned on in Settings. See [MACD and divergences](#macd-and-divergences).
+- **Indicators:** the button beside the zoom controls. EMA (9, 21), SMA (50, 200), Bollinger Bands (20, 2), [MACD](#macd-and-divergences), formations and liquidation bars, each with its own switch. Lengths can be changed once one is on. A warning shows from four on. The lines are drawn on 1M and longer.
 - **Price alerts:** press the `+` on the price axis to be alerted once at the crosshair's price. See [Price alerts](#price-alerts).
 - **Liquidations:** forced liquidations of the same coin on eight other exchanges. Longs are purple and shorts are yellow on the chart. The panel shows 15-minute totals (longs in red on the left, shorts in green on the right), a live list of events, and totals since you opened the coin.
 
@@ -52,13 +72,21 @@ The flow bias and formations are rule-based estimates, not predictions.
 
 ### Price alerts
 
-An alert goes off the first time the MEXC price reaches its level: a double ping three times, and a message that opens the coin when tapped. It is then deleted. Alerts show as dashed lines on the chart and in a list below it, where a tap deletes them. The same list shows how many you have on other coins, and opens to delete those too.
+An alert goes off the first time the coin's price reaches its level: a double ping three times, and a message that opens the coin when tapped. It is then deleted. Alerts show as dashed lines on the chart and in a list below it, where a tap deletes them. The same list shows how many you have on other coins, and opens to delete those too.
 
 - They are saved in the browser (50 at most) and watched on every page of the app, whichever coin is open.
 - **They only work while the app is open.** Phones pause pages in the background. If price is past the level when you return, the alert goes off then; if it crossed and came back meanwhile, it was missed.
 - When several go off together, the newest three show and the rest are counted.
 - With the app open in two tabs, both show the message but only one plays the sound.
 - The sound uses the alert volume. When muted, or before your first tap on the page, only the message shows.
+
+### Breakout alerts
+
+For starred coins, on the timeframes you pick in the main page's settings (15M, 30M, 1H, 4H; none at first). When a candle **closes** outside a [formation](#chart-formations) that was unbroken until then, you get the same sound and message as a price alert.
+
+- A wick through the line doesn't count, and each formation alerts once.
+- They only work while the app is open. A close more than 5 minutes ago when you return is skipped.
+- They tell you what happened, not what to trade.
 
 ### Settings (⚙)
 
@@ -68,12 +96,12 @@ An alert goes off the first time the MEXC price reaches its level: a double ping
 | Alert volume, mute and sound previews | Both | 75 |
 | Liquidation sources | Both | All 8 on |
 | Leaderboard rows (20–50) | Leaderboards | 25 |
-| Liquidation bars on the chart | Contract page | On |
+| Coins from (exchanges) | Leaderboards | All |
+| Breakout alert timeframes | Leaderboards | None |
 | Smoothing for 10S and 1S candles | Contract page | On |
 | Background price | Contract page | On |
-| MACD | Contract page | Off |
-| Chart formations | Contract page | On |
-| Formation highlights (gold timeframe buttons) | Contract page | On |
+| EMA, SMA, Bollinger Bands, MACD | Indicators button | Off |
+| Formations, liquidation bars, gold timeframe buttons | Indicators button | On |
 
 Settings are saved in the browser, and so are the leaderboard window, the filters and the chart timeframe (15M at first). One volume level controls the top 10 chime, price alerts and liquidation pings. Browsers block sound until you interact with the page; the status bar shows `AUDIO LOCKED` until then.
 
@@ -130,6 +158,8 @@ Browser ── GET /api/scanner ──► Vercel function ──► MEXC REST
 2. The browser's MEXC WebSocket supplies live prices and turnover in between.
 3. Metrics for all three windows are computed together, so switching windows only re-sorts data already in memory.
 
+Coins of other exchanges come the same way: `/api/listings/{exchanges}` supplies their candles, and the browser connects to each of those exchanges for live prices (`lib/venueStreams.ts`), which are passed on in MEXC's message format. Binance's and Bybit's servers refuse some regions; their coins then come from the next exchange.
+
 The app uses **one** MEXC WebSocket (`lib/mexcSocket.ts`), with a heartbeat, reconnect backoff, and automatic resubscription. An attempt that hasn't connected after 10 seconds is dropped and tried again.
 
 ### MEXC's request limit
@@ -160,12 +190,12 @@ The header price, the price line and the live candle always use the same price: 
 
 | Timeframe | Candles | Source |
 | --- | --- | --- |
-| 1W to 3M | Up to 200 | `/api/contract/{symbol}?tf=`, kept live by the stream |
-| 1M | Up to 200 | Contract history plus the live candle stream |
+| 1W to 3M | Up to 300 | `/api/contract/{symbol}?tf=`, kept live by the stream |
+| 1M | Up to 300 | Contract history plus the live candle stream |
 | 10S | Up to 90 (15 minutes) | Built from trades |
 | 1S | Up to 180 (3 minutes) | Built from trades |
 
-10S and 1S start from the last 100 trades, so a busy coin opens with only a few candles and fills in from there. MEXC has no 3m or 12h candles, so those are folded from 1m and 4h.
+10S and 1S start from MEXC's last 100 trades (from nothing for other exchanges' coins), so a busy coin opens with only a few candles and fills in from there. MEXC has no 3m or 12h candles, so those are folded from 1m and 4h.
 
 ### API routes
 
@@ -173,9 +203,12 @@ The header price, the price line and the live candle always use the same price: 
 | --- | --- |
 | `GET /api/scanner` | Top 150 contracts with 24 five-minute candles each |
 | `GET /api/formations` | Contracts in the top 150 with an unbroken formation on 15M, 30M or 1H, and its lines. Requested only while **FORM** is on |
-| `GET /api/symbols` | Every active USDT perpetual, for search |
+| `GET /api/listings/{exchanges}` | Coins of other exchanges with 24 five-minute candles each. `exchanges` is a fixed-order list such as `mexc-okx-weex` |
+| `GET /api/listing-formations/{exchanges}` | Their formations, while **FORM** is on |
+| `GET /api/kucoin-stream` | The public token KuCoin's live prices need |
+| `GET /api/symbols` | Every active MEXC perpetual and the coins only others list, for search |
 | `GET /api/contract/{symbol}` | 1m candles, ticker, contract details and recent trades |
-| `GET /api/contract/{symbol}?tf=4h` | Up to 200 candles; `tf` is one of `1m 3m 5m 15m 30m 1h 4h 12h 1d 1w` (`1m` returns the full response above) |
+| `GET /api/contract/{symbol}?tf=4h` | Up to 300 candles (`{symbol}` can name an exchange: `XMR_USDT.OKX`); `tf` is one of `1m 3m 5m 15m 30m 1h 4h 12h 1d 1w` (`1m` returns the full response above) |
 
 ## How the numbers are calculated
 
@@ -308,7 +341,7 @@ The app doesn't imitate a browser to get around a block.
 ## Security
 
 - **Headers** (`next.config.ts`): a Content Security Policy that lists every host the browser may contact, plus HSTS and protection against framing and content sniffing. A new exchange must be added to `CONNECT_SRC`, or the browser will block it.
-- **API input:** symbols must match `^[A-Z0-9]{1,20}_USDT$` and be on MEXC's active list when that list is available. Any query string other than a valid `tf` gets a 400, so junk parameters can't be used to get around the cache.
+- **API input:** symbols must match `^[A-Z0-9]{1,20}_USDT$`, with one of nine exchange names after a dot for other exchanges' coins, and be on that exchange's active list when it is available. Any query string other than a valid `tf` gets a 400, so junk parameters can't be used to get around the cache.
 - **Load limits:** responses are CDN-cached, simultaneous requests share one upstream fetch, and each client is rate-limited per server instance (contract requests: 120 at once, then 5 a second).
 - **Upstream requests:** time and size limits, and no redirects.
 - **Exchange data is untrusted:** prices, sizes and timestamps are range-checked (by the server's clock when the device's is minutes off), oversized messages are dropped, and every buffer has a fixed limit.
@@ -327,7 +360,7 @@ The live site counts page views with [Vercel Web Analytics](https://vercel.com/d
 
 | Path | Contents |
 | --- | --- |
-| `app/api/` | The four API routes |
+| `app/api/` | The API routes |
 | `app/layout.tsx` | Theme and session resume before first paint, and visitor statistics |
 | `components/Scanner.tsx` | Main page: filters, ranking and shortcuts |
 | `components/LeaderboardTable.tsx`, `components/ContractLookup.tsx` | One leaderboard; the symbol search |
@@ -346,7 +379,10 @@ The live site counts page views with [Vercel Web Analytics](https://vercel.com/d
 | `lib/contractFeed.ts`, `lib/candles.ts` | Live data for the open contract and candle building |
 | `lib/timeframes.ts`, `lib/tfCandles.ts` | Timeframes, exchange intervals and the candle cache |
 | `lib/searchPrices.ts`, `hooks/useSearchPrices.ts` | Live prices in the search list |
-| `lib/macd.ts` | MACD and divergences |
+| `lib/macd.ts`, `lib/indicators.ts`, `components/IndicatorsPanel.tsx` | MACD and divergences; EMA, SMA, Bollinger Bands; the indicators panel |
+| `lib/coinId.ts`, `lib/server/markets.ts`, `lib/venueStreams.ts`, `components/MarketsSection.tsx` | Coins of other exchanges: names, lists and candles, live prices, the setting |
+| `lib/watchlist.ts`, `components/StarButton.tsx`, `hooks/useWatchExtras.ts` | Watchlist |
+| `lib/breakoutAlerts.ts`, `hooks/useBreakoutAlerts.ts` | Breakout alerts |
 | `lib/biasScore.ts`, `lib/formations.ts` | Flow bias and formation detection |
 | `lib/formationScan.ts`, `lib/server/formations.ts`, `hooks/useFormationHighlights.ts` | Formation filter and gold timeframe buttons |
 | `lib/liqSources.ts`, `lib/liquidations.ts`, `lib/liquidationFeed.ts` | Liquidation connections, parsing and totals |

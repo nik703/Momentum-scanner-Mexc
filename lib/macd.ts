@@ -42,7 +42,7 @@ export interface Macd {
 }
 
 /** Exponential average that starts from the plain average of its first `n` values. */
-function ema(xs: readonly number[], n: number, from = 0): number[] {
+export function ema(xs: readonly number[], n: number, from = 0): number[] {
   const out = new Array<number>(xs.length).fill(Number.NaN);
   if (xs.length < from + n) return out;
   let v = 0;

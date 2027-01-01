@@ -29,7 +29,7 @@ function parseRow(v: unknown): ScannerRow | null {
   const r = v as Partial<Record<keyof ScannerRow, unknown>>;
   const price = priceNum(r.price);
   const amount24 = finiteNum(r.amount24);
-  if (typeof r.symbol !== "string" || !/^[A-Z0-9_]{1,30}$/.test(r.symbol) || price === null || amount24 === null) return null;
+  if (typeof r.symbol !== "string" || !/^[A-Z0-9_.]{1,34}$/.test(r.symbol) || price === null || amount24 === null) return null;
   if (typeof r.tf !== "object" || r.tf === null) return null;
   const tf = {} as ScannerRow["tf"];
   for (const k of TIMEFRAMES) {
@@ -71,7 +71,7 @@ export function saveBoards(b: SavedBoards): void {
 export function loadCoin(): string | null {
   try {
     const s = sessionStorage.getItem(RESUME_COIN_KEY);
-    return s !== null && /^[A-Z0-9_]{1,30}$/.test(s) ? s : null;
+    return s !== null && /^[A-Z0-9_.]{1,34}$/.test(s) ? s : null;
   } catch {
     return null;
   }

@@ -2,13 +2,15 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { parseFormations } from "@/lib/formationScan";
+import { marketsPath, type Market } from "@/lib/coinId";
 import { mexcSocket } from "@/lib/mexcSocket";
 import { loadBoards, onLeave, RESUME_ATTR, saveBoards } from "@/lib/resume";
 import type { SocketStatus } from "@/lib/reconnectingSocket";
 import { ScannerStore, type WsTicker } from "@/lib/store";
-import type { BootstrapPayload, WsStatus } from "@/lib/types";
+import type { BootstrapPayload, ListingsPayload, WsStatus } from "@/lib/types";
 
 const RECONCILE_MS = 60_000;
+const NO_MARKETS: readonly Market[] = [];
 /** While the server is still collecting candles for some contracts, ask again this soon, this many times. */
 const PARTIAL_MS = 5_000;
 const PARTIAL_TRIES = 6;
@@ -72,6 +74,9 @@ function toWsStatus(s: SocketStatus, everOpen: boolean): WsStatus {
 }
 
 export interface ScannerState {
+  /** Chosen exchanges that didn't answer the last sync. */
+  down: readonly Market[];
+  store: ScannerStore;
   snap: ReturnType<ScannerStore["getSnapshot"]>;
   /** True from drawer close until the catch-up sync (if one was needed) has landed. */
   resyncing: boolean;
@@ -94,7 +99,7 @@ export interface ScannerState {
  * Leaving focus resubscribes sub.tickers, runs one catch-up sync if the last one is older than 45s,
  * and restarts the interval.
  */
-export function useScanner(focusSymbol: string | null, formationsOn: boolean): ScannerState {
+export function useScanner(focusSymbol: string | null, formationsOn: boolean, markets: readonly Market[]): ScannerState {
   const [store] = useState(() => new ScannerStore());
   const [resyncing, setResyncing] = useState(false);
   const focused = focusSymbol !== null;
@@ -263,6 +268,68 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean): S
     }
   }, [focused, focusSymbol, store]);
 
+  // ---- coins of the other exchanges ----
+  const path = marketsPath(markets);
+  const venuePath = path === "mexc" ? "" : path;
+  const [down, setDown] = useState<readonly Market[]>([]);
+  const chosenPath = useRef("");
+  useEffect(() => {
+    if (chosenPath.current === path) return;
+    chosenPath.current = path;
+    store.resetListings(path.split("-").includes("mexc"));
+    store.clearFormations();
+    mexcSocket.setListings([]);
+  }, [path, store]);
+  useEffect(() => {
+    if (focused || !venuePath) return;
+    let ctrl: AbortController | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let quick = 0;
+    let at = 0;
+    const run = async () => {
+      clearTimeout(timer);
+      ctrl?.abort();
+      if (document.visibilityState === "hidden") return; // onVisible starts it again
+      const mine = (ctrl = new AbortController());
+      const timeout = setTimeout(() => mine.abort(), FETCH_TIMEOUT_MS);
+      let wait = PARTIAL_MS * 2;
+      try {
+        const res = await fetch(`/api/listings/${venuePath}`, { signal: mine.signal, cache: "no-store" });
+        const p = res.ok ? ((await res.json()) as Partial<ListingsPayload>) : null;
+        if (ctrl !== mine) return;
+        if (p && typeof p.generatedAt === "number" && Array.isArray(p.symbols)) {
+          const pending = p.pending ?? 0;
+          const gone = Array.isArray(p.down) ? p.down : [];
+          store.applyListings({ generatedAt: p.generatedAt, symbols: p.symbols, pending, down: gone });
+          mexcSocket.setListings(store.listedIds());
+          setDown(gone);
+          at = Date.now();
+          wait = pending > 0 && quick++ < PARTIAL_TRIES ? PARTIAL_MS : RECONCILE_MS;
+          if (!pending) quick = 0;
+        }
+      } catch {
+        /* retried below; live prices keep flowing */
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (ctrl === mine) timer = setTimeout(run, wait);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && Date.now() - at > PARTIAL_MS) void run();
+    };
+    void run();
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", onVisible);
+    return () => {
+      const last = ctrl;
+      ctrl = null;
+      last?.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", onVisible);
+    };
+  }, [focused, venuePath, store]);
+
   // ---- formation scan: only while its filter is on, and never while a coin is open ----
   const [formationsFailed, setFormationsFailed] = useState(false);
   const formationsActive = formationsOn && !focused;
@@ -289,8 +356,13 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean): S
       const timeout = setTimeout(() => ctrl.abort(), FORMATIONS_TIMEOUT_MS);
       let ok = false;
       try {
-        const res = await fetch("/api/formations", { signal: ctrl.signal });
-        const p = res.ok ? parseFormations(await res.json()) : null;
+        const get = async (url: string) => {
+          const res = await fetch(url, { signal: ctrl.signal });
+          return res.ok ? parseFormations(await res.json()) : null;
+        };
+        // The other exchanges' coins are a bonus: without them MEXC's scan still counts.
+        const [p, more] = await Promise.all([get("/api/formations"), venuePath ? get(`/api/listing-formations/${venuePath}`).catch(() => null) : null]);
+        if (p && more) p.symbols = { ...more.symbols, ...p.symbols };
         ok = p !== null;
         if (p && inflight?.ctrl === ctrl) store.applyFormations(p);
       } catch {
@@ -327,8 +399,8 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean): S
       window.removeEventListener("pageshow", onVisible);
       window.removeEventListener("online", onVisible);
     };
-  }, [formationsActive, store]);
+  }, [formationsActive, store, venuePath]);
 
   const snap = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  return { snap, resyncing, formationsFailed, scanning: formationsActive && !scanned };
+  return { store, down: venuePath ? down : NO_MARKETS, snap, resyncing, formationsFailed, scanning: formationsActive && !scanned };
 }

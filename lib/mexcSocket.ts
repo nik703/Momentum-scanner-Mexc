@@ -1,5 +1,7 @@
+import { coinVenue } from "./coinId.ts";
 import { ReconnectingSocket, type SocketStatus } from "./reconnectingSocket.ts";
 import { safeJsonParse } from "./sanitize.ts";
+import { VenueStreams } from "./venueStreams.ts";
 
 /**
  * The app's ONE connection to wss://contract.mexc.com/edge.
@@ -15,6 +17,8 @@ import { safeJsonParse } from "./sanitize.ts";
  *   On every (re)connect the whole registry is re-sent, so the active mode survives drops.
  * - Mode changes are diffed: unsub frames for channels being dropped are always sent BEFORE sub
  *   frames for new ones (unsub.tickers -> sub.ticker/kline/deal; unsub prev -> sub next).
+ * - Coins from other exchanges ("XMR_USDT.OKX") go through VenueStreams instead, which delivers
+ *   MEXC-shaped messages to the same listeners. Callers needn't tell the two apart.
  * - Consumers attach message listeners; they never subscribe or open sockets themselves.
  */
 
@@ -90,16 +94,22 @@ class MexcMultiplexer {
   private watch: readonly string[] = [];
   private search: readonly string[] | null = null;
   private listeners = new Set<Listener>();
-  private statusListeners = new Set<(s: SocketStatus) => void>();
+  private statusListeners = new Set<{ symbol: string | null; last: SocketStatus | null; fn: (s: SocketStatus) => void }>();
+  private listings: readonly string[] = [];
+  private starred: readonly string[] = [];
+  private venues = new VenueStreams((m) => this.deliver(m), () => this.tellStatus());
   private connectedListeners = new Set<(reconnect: boolean) => void>();
   private status: SocketStatus = "connecting";
   private opens = 0;
+  /** The focused coin turned out not to exist. */
+  private dropped = false;
 
   /** Switches mode. `null` = scanner (sub.tickers); a symbol = single-coin channels for it. */
   setFocus(symbol: string | null): void {
     if (symbol === this.focus) return;
     this.focus = symbol;
-    this.base = symbol === null ? tickersChannels() : focusChannels(symbol);
+    this.dropped = false;
+    this.base = symbol === null ? tickersChannels() : coinVenue(symbol) ? [] : focusChannels(symbol);
     this.apply();
   }
 
@@ -115,10 +125,23 @@ class MexcMultiplexer {
     if (this.focus !== undefined) this.apply();
   }
 
+  /** Coins of other exchanges on the boards: their prices come while no coin is open. */
+  setListings(symbols: readonly string[]): void {
+    this.listings = symbols;
+    if (this.focus !== undefined) this.apply();
+  }
+
+  /** The same for starred coins. */
+  setStarred(symbols: readonly string[]): void {
+    this.starred = symbols;
+    if (this.focus !== undefined) this.apply();
+  }
+
   /** Drops the single-coin channels for a focus that turned out invalid (404), keeping focus mode. */
   dropFocusChannels(symbol: string): void {
     if (this.focus !== symbol) return;
     this.base = [];
+    this.dropped = true;
     this.apply();
   }
 
@@ -142,12 +165,33 @@ class MexcMultiplexer {
     };
   }
 
-  onStatus(fn: (s: SocketStatus) => void): () => void {
-    this.statusListeners.add(fn);
-    fn(this.status);
+  /** Status of MEXC's connection, or of the one `symbol` comes through. */
+  onStatus(fn: (s: SocketStatus) => void, symbol: string | null = null): () => void {
+    const entry = { symbol: symbol !== null && coinVenue(symbol) ? symbol : null, last: null, fn };
+    this.statusListeners.add(entry);
+    this.tellStatus();
     return () => {
-      this.statusListeners.delete(fn);
+      this.statusListeners.delete(entry);
     };
+  }
+
+  private tellStatus() {
+    for (const l of [...this.statusListeners]) {
+      const s = l.symbol === null ? this.status : this.venues.status(l.symbol);
+      if (s === l.last) continue;
+      l.last = s;
+      l.fn(s);
+    }
+  }
+
+  private deliver(m: MexcMessage) {
+    for (const fn of this.listeners) {
+      try {
+        fn(m);
+      } catch {
+        /* one consumer's failure must not starve the others (scanner board vs drawer feed) */
+      }
+    }
   }
 
   /** Fires after the registry has been (re)sent on each open; `reconnect` is false for the first open. */
@@ -159,11 +203,14 @@ class MexcMultiplexer {
   }
 
   private apply() {
+    const mexc = (s: string) => coinVenue(s) === null;
     const next = uniqueChannels([
       ...this.base,
-      ...watchChannels(this.watch, this.focus ?? null),
-      ...(this.search ? searchChannels(this.search) : []),
+      ...watchChannels(this.watch.filter(mexc), this.focus ?? null),
+      ...(this.search ? searchChannels(this.search.filter(mexc)) : []),
     ]);
+    const focus = this.focus ?? null;
+    this.venues.want(focus === null ? [...this.listings, ...this.starred] : [], [...(focus && !this.dropped ? [focus] : []), ...this.watch, ...(this.search ?? [])]);
     const frames = diffChannels(this.registry, next);
     this.registry = next;
     this.ensureSocket();
@@ -188,17 +235,11 @@ class MexcMultiplexer {
         if (typeof msg !== "object" || msg === null || Array.isArray(msg)) return;
         const m = msg as Record<string, unknown>;
         if (typeof m.channel !== "string" || m.channel.length > 64) return;
-        for (const fn of this.listeners) {
-          try {
-            fn(m as MexcMessage);
-          } catch {
-            /* one consumer's failure must not starve the others (scanner board vs drawer feed) */
-          }
-        }
+        this.deliver(m as MexcMessage);
       },
       onStatus: (s) => {
         this.status = s;
-        for (const fn of this.statusListeners) fn(s);
+        this.tellStatus();
       },
     });
   }

@@ -3,13 +3,14 @@
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { searchUniverse, useContractUniverse } from "@/hooks/useContractUniverse";
 import { useSearchPrices } from "@/hooks/useSearchPrices";
+import { coinName, coinVenue, MARKET_LABEL } from "@/lib/coinId";
 import { fmtPct, fmtPrice, fmtUsd } from "@/lib/format";
 import { normalizeSymbol } from "@/lib/symbol";
 import { Kbd, cx } from "./ui/primitives";
 
 /**
  * Top bar search that does two jobs: it filters the leaderboards as you type, and it is a
- * WAI-ARIA combobox over every active MEXC USDT-M perpetual, including contracts outside the
+ * WAI-ARIA combobox over every active MEXC USDT-M perpetual and the coins only other exchanges list, including contracts outside the
  * scanner's Top 150. Enter or a click opens the Contract Inspection Drawer.
  */
 export function ContractLookup({
@@ -167,7 +168,8 @@ export function ContractLookup({
                   )}
                 >
                   <span className="truncate font-medium text-fg">
-                    {r.symbol.replace(/_USDT$/, "")}
+                    {coinName(r.symbol)}
+                    {coinVenue(r.symbol) && <span className="ml-1.5 text-[9.5px] font-normal text-fg-3">{MARKET_LABEL[coinVenue(r.symbol)!]}</span>}
                   </span>
                   <span data-live={now !== undefined} className={cx("text-right", !now && "text-fg-3")}>
                     {fmtPrice(now?.price ?? r.lastPrice)}

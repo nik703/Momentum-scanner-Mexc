@@ -27,6 +27,8 @@ export class UpstreamError extends Error {
 }
 
 export interface BoundedFetchOptions {
+  /** Sent as a JSON POST (fetchJsonStatus only). */
+  body?: string;
   timeoutMs?: number;
   maxBytes?: number;
   /** Extra abort source (an overall deadline). */
@@ -124,7 +126,13 @@ export async function fetchJsonStatus(
   const signal = opts.signal ? AbortSignal.any([timeout, opts.signal]) : timeout;
   let res: Response;
   try {
-    res = await fetch(url, { cache: "no-store", signal, redirect: "error", headers: { accept: "application/json, text/plain, */*" } });
+    res = await fetch(url, {
+      cache: "no-store",
+      signal,
+      redirect: "error",
+      headers: { accept: "application/json, text/plain, */*", ...(opts.body === undefined ? {} : { "content-type": "application/json" }) },
+      ...(opts.body === undefined ? {} : { method: "POST", body: opts.body }),
+    });
   } catch {
     throw new UpstreamError(timeout.aborted || opts.signal?.aborted ? `${label} request timed out` : `${label} unreachable`, timeout.aborted ? "timeout" : "network");
   }

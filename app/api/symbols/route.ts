@@ -2,6 +2,7 @@ import { MexcError } from "@/lib/mexc";
 import { UpstreamError } from "@/lib/server/upstream";
 import { clientKey, hasQuery, jsonError, RateLimiter, rejectQuery, tooMany } from "@/lib/server/http";
 import { fetchFallbackUniverse } from "@/lib/server/scannerFallback";
+import { venueUniverse } from "@/lib/server/markets";
 import { getUniverse } from "@/lib/server/universe";
 import type { UniverseItem } from "@/lib/types";
 
@@ -14,13 +15,14 @@ let fallbackMemo: { at: number; items: UniverseItem[]; source: string } | null =
 
 const limiter = new RateLimiter(30, 1);
 
-/** Every active MEXC *_USDT perpetual, used by the top bar's contract lookup. Cached per instance for 60s. */
+/** Every active MEXC *_USDT perpetual and the coins only other exchanges list, used by the top bar's contract lookup. Cached per instance for 60s. */
 export async function GET(req: Request) {
   if (hasQuery(req)) return rejectQuery();
   const wait = limiter.take(clientKey(req));
   if (wait > 0) return tooMany(wait);
   try {
-    const items = await getUniverse();
+    const [mexc, others] = await Promise.all([getUniverse(), venueUniverse().catch(() => [])]);
+    const items = [...mexc, ...others].sort((a, b) => b.amount24 - a.amount24);
     return Response.json(items, {
       headers: { "Cache-Control": "public, s-maxage=60, stale-while-revalidate=300" },
     });

@@ -37,6 +37,7 @@ import { bucketLiquidations, liqBarLayout, TF_BUCKET_MS, type LiqBucket } from "
 import type { LiveView } from "@/lib/contractFeed";
 import type { LiqPoint } from "@/lib/liquidations";
 import { fmtPrice, fmtUsd } from "@/lib/format";
+import { overlayLines, type ActiveOverlays, type OverlayLine } from "@/lib/indicators";
 import { computeMacd, currentDivergences, MACD_MIN, type Divergence, type Macd } from "@/lib/macd";
 import { railAt, type Formation } from "@/lib/formations";
 import { BIAS_TIMEFRAMES, TF_MS, tfLabel } from "@/lib/timeframes";
@@ -67,6 +68,7 @@ export interface LiveCandleSource {
 }
 
 const EMPTY: readonly Candle[] = [];
+const NO_OVERLAYS: ActiveOverlays = {};
 const NO_ALERTS: readonly PriceAlert[] = [];
 
 const AXIS_MIN_W = 48; // right price axis: sized to its widest label, within these bounds
@@ -107,6 +109,9 @@ interface Palette {
   liqLong: string;
   liqShort: string;
   alert: string;
+  fg: string;
+  /** EMA fast / slow, SMA fast. */
+  ind: readonly [string, string, string];
 }
 
 /**
@@ -132,6 +137,8 @@ function readPalette(el: Element): Palette {
     liqLong: v("--liq-long", "#a855f7"),
     liqShort: v("--liq-short", "#facc15"),
     alert: v("--alert", "#f59e0b"),
+    fg: v("--fg", "#e6edf3"),
+    ind: [v("--ind-a", "#f472b6"), v("--ind-b", "#fb923c"), v("--ind-c", "#38bdf8")],
   };
 }
 
@@ -269,6 +276,10 @@ interface PaintInput {
   intervalMs: number;
   /** Draw the MACD strip. */
   macd: boolean;
+  /** EMA / SMA / Bollinger lines over the candles. */
+  overlays: ActiveOverlays;
+  /** The liquidation legend takes the first line of the top left corner. */
+  legend: boolean;
   /** Formation overlay (null = none / disabled). */
   formation: Formation | null;
 }
@@ -409,6 +420,16 @@ function paintChart(
       hi = Math.max(hi, c.h, d.h);
       const vv = useTurnover ? c.a : c.v;
       if (vv > vmax) vmax = vv;
+    }
+    const lines = linesOf(inp);
+    for (const l of lines) {
+      if (l.id !== "bb") continue;
+      for (let i = vp.start; i < vp.end; i++) {
+        const v = l.values[i];
+        if (!(v > 0)) continue;
+        lo = Math.min(lo, v);
+        hi = Math.max(hi, v);
+      }
     }
     // The rails' breakout points and the projected target stay on screen, also while panning next to them.
     const beside = inp.live || (inp.pad > 0 && fOn && fBase + formation.lastIndex < vp.right);
@@ -567,6 +588,8 @@ function paintChart(
     // The live candle's tip (display close) and the price line share one y: buildDisplayCandles
     // closes the rightmost candle at the raw close in both Smooth modes.
     canvas.dataset.tipY = y(display[n - 1].c).toFixed(2);
+
+    paintOverlays(ctx, inp, lines, { vp, y, axisX, priceH, pal, font });
 
     // 5b) Formation overlay, right after the candles: tinted channel, rails, pivot anchors and the
     //     dashed breakout projection with its estimate label. Clipped to the price pane.
@@ -838,6 +861,82 @@ const fmtMacd = (v: number): string => {
   return a >= 100 ? v.toFixed(0) : v.toFixed(Math.min(12, Math.max(0, 2 - Math.floor(Math.log10(a)))));
 };
 
+/** The overlay lines of a series, recomputed only when a close changed. 10S and 1S have none. */
+let linesMemo: { key: string; lines: OverlayLine[] } = { key: "", lines: [] };
+function linesOf({ candles, overlays, timeframe, intervalMs }: PaintInput): OverlayLine[] {
+  if (timeframe === "10S" || timeframe === "1S" || !Object.keys(overlays).length) return [];
+  const first = candles[0];
+  const l = candles[candles.length - 1];
+  const p = candles[candles.length - 2] ?? l;
+  const key = [JSON.stringify(overlays), timeframe, intervalMs, candles.length, first.t, first.c, p.t, p.c, l.t, l.c].join();
+  if (linesMemo.key !== key) linesMemo = { key, lines: overlayLines(candles.map((c) => c.c), overlays) };
+  return linesMemo.lines;
+}
+
+function paintOverlays(
+  ctx: CanvasRenderingContext2D,
+  inp: PaintInput,
+  lines: readonly OverlayLine[],
+  g: {
+    vp: ReturnType<typeof computeViewport>;
+    y: (p: number) => number;
+    axisX: number;
+    priceH: number;
+    pal: Palette;
+    font: (px: number, weight?: number) => string;
+  },
+): void {
+  ctx.canvas.dataset.overlays = Object.keys(inp.overlays).join();
+  if (!lines.length) return;
+  const { vp, y, pal } = g;
+  const color = (l: Pick<OverlayLine, "id" | "part">) => (l.id === "bb" ? pal.fg2 : l.id === "ema" ? pal.ind[l.part] : l.part === 0 ? pal.ind[2] : pal.fg);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, g.axisX, g.priceH);
+  ctx.clip();
+  ctx.lineWidth = 1.2;
+  ctx.lineJoin = "round";
+  for (const l of lines) {
+    ctx.strokeStyle = color(l);
+    ctx.globalAlpha = l.id === "bb" ? 0.7 : 1;
+    ctx.beginPath();
+    let on = false;
+    // One candle beyond each edge, so the lines run on to it.
+    for (let i = Math.max(0, vp.start - 1); i <= Math.min(l.values.length - 1, vp.end); i++) {
+      const v = l.values[i];
+      if (Number.isNaN(v)) continue;
+      if (on) ctx.lineTo(candleX(vp, i), y(v));
+      else ctx.moveTo(candleX(vp, i), y(v));
+      on = true;
+    }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  // Names, in the lines' colours. A line without enough candles yet has none.
+  ctx.font = g.font(9);
+  ctx.textAlign = "left";
+  let x = 4;
+  for (const id of ["ema", "sma", "bb"] as const) {
+    const params = inp.overlays[id];
+    if (!params) continue;
+    const parts = id === "bb" ? [{ id, part: 2 as const, text: `BB ${params.join("/")}` }] : params.map((n, i) => ({ id, part: i as 0 | 1, text: `${id.toUpperCase()} ${n}` }));
+    for (const p of parts) {
+      const l = lines.find((q) => q.id === id && q.part === p.part);
+      if (!l || Number.isNaN(l.values[l.values.length - 1])) continue;
+      const w = ctx.measureText(p.text).width;
+      const top = inp.legend ? 31 : 10;
+      ctx.fillStyle = pal.panel;
+      ctx.globalAlpha = 0.75;
+      ctx.fillRect(x - 2, top - 6, w + 4, 12);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = color(p);
+      ctx.fillText(p.text, x, top);
+      x += w + 8;
+    }
+  }
+  ctx.restore();
+}
+
 /** The MACD of a series, recomputed only when a candle changed (frames also come from the crosshair). */
 let macdMemo: { key: string; macd: Macd; found: Divergence[] } | null = null;
 function macdOf(candles: readonly Candle[], intervalMs: number): { macd: Macd; found: Divergence[] } {
@@ -973,6 +1072,8 @@ export function MicroChart({
   smooth = true,
   liqOverlay = false,
   macd = false,
+  overlays = NO_OVERLAYS,
+  indicators,
   liquidations,
   live,
   tfIntervalMs = 60_000,
@@ -1004,6 +1105,9 @@ export function MicroChart({
   smooth?: boolean;
   /** MACD strip with divergences (setting lives in the drawer's cog). */
   macd?: boolean;
+  overlays?: ActiveOverlays;
+  /** The indicators button, rendered in the toolbar after the zoom controls. */
+  indicators?: ReactNode;
   /** Draw liquidation bars over the volume bars (setting lives in the drawer's cog). */
   liqOverlay?: boolean;
   /** Cross-exchange liquidation events for this coin (rolling window + session tape). */
@@ -1095,6 +1199,8 @@ export function MicroChart({
     formatPrice,
     bgPrice,
     macd,
+    overlays,
+    legend: liqOverlay,
     tfIntervalMs,
   });
 
@@ -1150,6 +1256,8 @@ export function MicroChart({
           axisW: axisWRef.current,
           intervalMs: P.tfIntervalMs,
           macd: P.macd,
+          overlays: P.overlays,
+          legend: P.legend,
           formation: formationRef.current,
         },
         hoverRef.current,
@@ -1202,7 +1310,7 @@ export function MicroChart({
   // Every React render refreshes the frame inputs (before paint) and queues a frame.
   useLayoutEffect(() => {
     alertsRef.current = alerts;
-    paramsRef.current = { timeframe, visibleBars, view, smoothActive, emptyLabel, formatPrice, bgPrice, macd, tfIntervalMs };
+    paramsRef.current = { timeframe, visibleBars, view, smoothActive, emptyLabel, formatPrice, bgPrice, macd, overlays, legend: liqOverlay, tfIntervalMs };
     formationRef.current = formation;
     if (timeframe === "TF") candlesTfRef.current = candles;
     liqBucketsRef.current = liqByBucket;
@@ -1498,7 +1606,7 @@ export function MicroChart({
   return (
     <div className="min-w-0">
       {/* Toolbar: zoom, then the timeframes. One line on desktop; on phones the timeframes get their own full-width line. */}
-      <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1.5" data-testid="chart-toolbar">
+      <div className="relative mb-1 flex flex-wrap items-center gap-x-2 gap-y-1.5" data-testid="chart-toolbar">
         <div className="inline-flex shrink-0 items-stretch overflow-hidden rounded-[3px] border border-line" role="group" aria-label="Chart zoom">
           <ToolButton label="Zoom out" testId="zoom-out" onClick={() => zoomBy(ZOOM_STEP)} disabled={visibleBars >= capacity}>
             −
@@ -1510,6 +1618,7 @@ export function MicroChart({
             <span className="w-[4ch] text-center">{zoomPct}%</span>
           </ToolButton>
         </div>
+        {indicators}
         {timeframeControl}
       </div>
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useSyncExternalStore } from "react";
+import { coinName } from "@/lib/coinId";
 import type { UniverseItem } from "@/lib/types";
 
 interface UniverseState {
@@ -88,7 +89,7 @@ export function searchUniverse(items: readonly UniverseItem[], query: string, li
   const prefix: UniverseItem[] = [];
   const contains: UniverseItem[] = [];
   for (const it of items) {
-    const base = it.symbol.replace(/_USDT$/, "");
+    const base = coinName(it.symbol);
     if (base === q) exact.push(it);
     else if (base.startsWith(q)) prefix.push(it);
     else if (base.includes(q)) contains.push(it);

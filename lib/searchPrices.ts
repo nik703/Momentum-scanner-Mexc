@@ -37,8 +37,10 @@ export class SearchPrices {
 
   onMessage(m: Obj, now = Date.now()): void {
     if (m.channel === "push.tickers" && Array.isArray(m.data)) {
-      if (now - this.tickersAt > LIVE_MS) this.tickers.clear(); // the stream was off: it starts with a full list
-      this.tickersAt = now;
+      if (m.venue !== true) {
+        if (now - this.tickersAt > LIVE_MS) this.tickers.clear(); // the stream was off: it starts with a full list
+        this.tickersAt = now;
+      }
       for (const t of m.data) if (isObj(t) && typeof t.symbol === "string") this.tickers.set(t.symbol, t);
       this.dirty = true;
     } else if (m.channel === "push.deal" && typeof m.symbol === "string" && this.listeners.size) {

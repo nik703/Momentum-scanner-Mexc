@@ -1,3 +1,4 @@
+import { coinVenue } from "./coinId.ts";
 import { plausiblePrice, reanchor } from "./candles.ts";
 import { fetchKlinesInBrowser } from "./clientContractFallback.ts";
 import type { VenueId } from "./contractHistory.ts";
@@ -123,7 +124,7 @@ async function fetchSeries(symbol: string, tf: BiasTimeframe, o: LoadOptions): P
     const source = (typeof body.source === "string" ? body.source : "MEXC") as HistorySource;
     const candles = toCandles(body.klines as ContractKline[], unit, o.contractSize ?? null);
     // Another venue's coin can share the ticker: its history is refused when the price can't be MEXC's.
-    const sameCoin = source === "MEXC" || plausiblePrice(candles[candles.length - 1]?.c, o.priceHint);
+    const sameCoin = source === (coinVenue(symbol) ?? "MEXC") || plausiblePrice(candles[candles.length - 1]?.c, o.priceHint);
     // No valid candles is not "ready": fall through to the browser cascade / an error state.
     if (candles.length && sameCoin) return { symbol, tf, candles, source, fetchedAt: Date.now() };
   }
@@ -133,7 +134,7 @@ async function fetchSeries(symbol: string, tf: BiasTimeframe, o: LoadOptions): P
           isObj(a) && a.outcome === "unlisted" && typeof a.source === "string" && VENUES.has(a.source) ? [a.source as VenueId] : [],
         )
       : [];
-  if (serverUnlisted.length < VENUES.size) {
+  if (!coinVenue(symbol) && serverUnlisted.length < VENUES.size) {
     const fb = await fetchKlinesInBrowser(symbol, tf, o.priceHint ?? null, serverUnlisted).catch(() => null);
     if (fb?.klines?.candles.length) {
       return { symbol, tf, candles: toCandles(fb.klines.candles, "base", o.contractSize ?? null), source: fb.klines.source, fetchedAt: Date.now() };

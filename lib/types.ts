@@ -1,3 +1,4 @@
+import type { Market } from "./coinId.ts";
 import type { FormationPattern } from "./formations.ts";
 
 /** Wire format returned by GET /api/scanner. */
@@ -42,6 +43,16 @@ export interface BootstrapPayload {
   failed: number;
   /** Of those, how many the server is still collecting: ask again in a few seconds. */
   pending?: number;
+}
+
+/** GET /api/listings/[markets]: coins of the other exchanges, in the same form. */
+export interface ListingsPayload {
+  generatedAt: number;
+  symbols: BootstrapSymbol[];
+  /** Coins whose candles are still on their way. */
+  pending: number;
+  /** Exchanges that didn't answer. */
+  down: Market[];
 }
 
 export type Timeframe = "15M" | "30M" | "1H";
@@ -128,7 +139,7 @@ export interface ContractTrade {
 }
 
 /** Venue that provided the drawer's REST history. "LIVE" = none: MEXC WebSocket only. */
-export type HistorySource = "MEXC" | "BYBIT" | "BINANCE" | "OKX" | "GATE" | "LIVE";
+export type HistorySource = Market | "LIVE";
 
 export interface ContractDetail {
   symbol: string;
