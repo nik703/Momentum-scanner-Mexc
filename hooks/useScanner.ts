@@ -90,7 +90,8 @@ export interface ScannerState {
  * Multi-coin scanner data: /api/scanner bootstrap + 60s background sync + the market-wide
  * `sub.tickers` stream (not with `saver`), all on the shared MEXC multiplexer.
  *
- * `focusSymbol` (the drawer's contract) switches the app into Single-Coin Focus Mode:
+ * `focusSymbol` (the drawer's contract) adds that contract's sub.ticker/kline/deal. With `live`
+ * (desktop, where the boards stay next to it) nothing else changes. Without, it switches the app into Single-Coin Focus Mode:
  *  - the multiplexer swaps sub.tickers for that contract's sub.ticker/kline/deal
  *  - the 60s /api/scanner interval is cleared, in-flight syncs are aborted (except the first load,
  *    which finishes in the background so the boards are ready on close), and no visibility,
@@ -99,11 +100,12 @@ export interface ScannerState {
  * Leaving focus resubscribes sub.tickers, runs one catch-up sync if the last one is older than 45s,
  * and restarts the interval.
  */
-export function useScanner(focusSymbol: string | null, formationsOn: boolean, markets: readonly Market[], saver: boolean): ScannerState {
+export function useScanner(focusSymbol: string | null, live: boolean, formationsOn: boolean, markets: readonly Market[], saver: boolean): ScannerState {
   const [store] = useState(() => new ScannerStore());
   const [resyncing, setResyncing] = useState(false);
-  const focused = focusSymbol !== null;
+  const focused = focusSymbol !== null && !live;
   const focusedRef = useRef(focused);
+  const saverRef = useRef(saver);
   const lastFetchAt = useRef(0);
   const ctl = useRef<{ reconcile: () => Promise<void>; startPolling: () => void; stopPolling: () => void } | null>(null);
 
@@ -121,8 +123,9 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean, ma
       // In focus mode these only come for the search list; the paused boards must not take part of a minute.
       if (focusedRef.current) return;
       if (m.channel === "push.tickers" && Array.isArray(m.data)) store.applyTickers(m.data as WsTicker[]);
-      // Other exchanges' coins come as push.tickers too: their push.ticker would count twice.
-      else if (m.channel === "push.ticker" && typeof m.symbol === "string" && !m.symbol.includes(".") && m.data) store.applyTickers([{ ...(m.data as WsTicker), symbol: m.symbol }]);
+      // Single tickers only count with the saver on: otherwise push.tickers has these coins too, and older
+      // prices would alternate with newer ones. Other exchanges' coins always come as push.tickers.
+      else if (saverRef.current && m.channel === "push.ticker" && typeof m.symbol === "string" && !m.symbol.includes(".") && m.data) store.applyTickers([{ ...(m.data as WsTicker), symbol: m.symbol }]);
     });
     const offStatus = mexcSocket.onStatus((s) => {
       if (s === "open") everOpen = true;
@@ -242,6 +245,7 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean, ma
 
   // Turning the saver off resubscribes, and the first prices follow within seconds.
   useEffect(() => {
+    saverRef.current = saver;
     store.setSaver(saver);
     mexcSocket.setSaver(saver);
   }, [saver, store]);
@@ -251,7 +255,7 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean, ma
     const wasFocused = focusedRef.current;
     focusedRef.current = focused;
     // Diffed on the shared socket: every unsub is sent before the new subs.
-    mexcSocket.setFocus(focusSymbol);
+    mexcSocket.setFocus(focusSymbol, live);
 
     const c = ctl.current;
     if (focused) {
@@ -274,7 +278,7 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean, ma
       }
       c.startPolling();
     }
-  }, [focused, focusSymbol, store]);
+  }, [focused, focusSymbol, live, store]);
 
   // ---- coins of the other exchanges ----
   const path = marketsPath(markets);

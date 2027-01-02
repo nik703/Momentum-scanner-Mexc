@@ -1,5 +1,17 @@
 @import "tailwindcss";
 
+/* Room for a full leaderboard row: from sm up. In the left half of a desktop page (data-split), where a
+   board has about 500px: 1040-1599 (one column of boards), and 2080 up (two). */
+@custom-variant wide {
+  @media (width >= 40rem) {
+    &:not([data-split] *) { @slot; }
+  }
+  @media (1040px <= width < 1600px), (width >= 2080px) {
+    &:is([data-split] *) { @slot; }
+  }
+}
+/* Inside a coin page that takes the whole desktop page. */
+@custom-variant full (&:is([data-view="full"] *));
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 /* ---------------------------------------------------------------- */

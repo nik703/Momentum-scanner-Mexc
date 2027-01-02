@@ -11,6 +11,9 @@ const COUNT: Record<Season, number> = { winter: 70, easter: 9, halloween: 8 };
 const MAX_SCALE = 3;
 /** What is left of the opacity behind numbers. A snowflake there could pass for a decimal point. */
 const BEHIND_NUMBERS: Record<Season, number> = { winter: 0.12, easter: 0.45, halloween: 0.45 };
+/** Kept faint this close to a number, then fading in over this distance. Rows leave about 18px between them. */
+const NEAR_PX = 2;
+const FADE_PX = 5;
 const EGGS = ["#c9a7e8", "#8fd0e8", "#f2c86b", "#f0a3bd", "#9ed8a5"];
 const EGG = "M0-11C5-11 9-3 9 3A9 8.5 0 0 1-9 3C-9-3-5-11 0-11Z";
 const ZIGZAG = "M-8 0L-5.400 2.400-3.600 0-1.200 2.400.6 0 3 2.400 4.800 0 7.200 2.400";
@@ -24,20 +27,48 @@ interface Bit {
   phase: number;
 }
 
-/** Where the boards' number columns are, left to right, in CSS px. */
-function numberColumns(): Array<[number, number]> {
-  const out: Array<[number, number]> = [];
-  for (const table of document.querySelectorAll('main [role="table"]')) {
-    let left = Infinity;
-    for (const row of table.querySelectorAll('[role="row"]')) left = Math.min(left, row.querySelectorAll('[role="cell"]')[2]?.getBoundingClientRect().left ?? Infinity);
-    if (left < Infinity) out.push([left, table.getBoundingClientRect().right]);
+type Box = [left: number, top: number, right: number, bottom: number];
+/** By the band of the page they are near, so each flake only checks a few. */
+type Boxes = Map<number, Box[]>;
+const BAND_PX = 64;
+/** The biggest bat, and the distance it fades over. */
+const NEARBY_PX = 32;
+
+/** The boards' numbers near the screen, in page coordinates, so scrolling doesn't outdate them. */
+function numberBoxes(): Boxes {
+  const top = window.scrollY;
+  const out: Boxes = new Map();
+  for (const row of document.querySelectorAll('main [role="table"] [role="row"]')) {
+    const r = row.getBoundingClientRect();
+    if (r.bottom < -window.innerHeight || r.top > 2 * window.innerHeight) continue;
+    for (const el of row.querySelectorAll(".num")) {
+      const b = el.getBoundingClientRect();
+      if (b.width === 0) continue;
+      const box: Box = [b.left, b.top + top, b.right, b.bottom + top];
+      for (let i = Math.floor((box[1] - NEARBY_PX) / BAND_PX); i <= Math.floor((box[3] + NEARBY_PX) / BAND_PX); i++) {
+        const band = out.get(i);
+        if (band) band.push(box);
+        else out.set(i, [box]);
+      }
+    }
   }
   return out;
 }
 
+/** 0 on or right next to a number, 1 clear of them all. */
+function clearance(boxes: Boxes, x: number, y: number, reach: number): number {
+  let d = Infinity;
+  for (const [l, t, r, b] of boxes.get(Math.floor(y / BAND_PX)) ?? []) {
+    const dx = Math.max(l - x, x - r, 0);
+    const dy = Math.max(t - y, y - b, 0);
+    if (dx < d && dy < d) d = Math.min(d, Math.hypot(dx, dy));
+  }
+  return Math.min(1, Math.max(0, (d - reach - NEAR_PX) / FADE_PX));
+}
+
 /**
  * Faint snow, eggs or bats behind the text of the boards. First in the page, so the panels' backgrounds
- * are under it and the rows, title bars and everything else are over it. Off while a coin is open.
+ * are under it and the rows, title bars and everything else are over it. It fades around each number.
  */
 export function SeasonBackdrop({ active }: { active: boolean }) {
   const season = useSeason();
@@ -53,7 +84,7 @@ export function SeasonBackdrop({ active }: { active: boolean }) {
     const bat = new Path2D(BAT);
     const still = window.matchMedia("(prefers-reduced-motion: reduce)");
     const bits: Bit[] = Array.from({ length: COUNT[season] * MAX_SCALE }, () => ({ x: Math.random(), y: Math.random(), z: Math.random(), phase: Math.random() * 2 * Math.PI }));
-    let columns: Array<[number, number]> = [];
+    let boxes: Boxes = new Map();
     let measuredAt = -Infinity;
     let drawnAt = -Infinity;
     let raf = 0;
@@ -87,7 +118,7 @@ export function SeasonBackdrop({ active }: { active: boolean }) {
           x = ((x + t * (12 + b.z * 16)) % (w + 60)) - 30;
           y = b.y * h * 0.95 + Math.sin(t * 0.9 + b.phase) * 14;
         }
-        const dim = columns.some(([l, r]) => x + reach > l && x - reach < r) ? BEHIND_NUMBERS[season] : 1;
+        const dim = BEHIND_NUMBERS[season] + (1 - BEHIND_NUMBERS[season]) * clearance(boxes, x, y + window.scrollY, reach);
         ctx.save();
         ctx.translate(x, y);
         if (season === "winter") {
@@ -123,7 +154,7 @@ export function SeasonBackdrop({ active }: { active: boolean }) {
       if (ms - drawnAt < wait - 2) return;
       if (ms - measuredAt >= MEASURE_MS) {
         measuredAt = ms;
-        columns = numberColumns();
+        boxes = numberBoxes();
       }
       drawnAt = ms;
       draw(ms);

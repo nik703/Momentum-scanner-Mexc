@@ -11,6 +11,7 @@ import { VenueStreams } from "./venueStreams.ts";
  *     focus = null    -> scanner mode:      sub.tickers (market-wide). One sub.ticker per listed coin
  *                        was measured: about the same data, in 100 times as many messages.
  *     focus = SYMBOL  -> single-coin mode:  sub.ticker + sub.kline(Min1) + sub.deal for SYMBOL,
+ *                        On desktop the boards stay live next to it (`setFocus(SYMBOL, true)`): both.
  *     Coins with a price alert (`setWatch`) that these don't cover get sub.deal, so short wicks
  *     count too, and in single-coin mode sub.ticker.
  *     While the search list is in use (`setSearch`): sub.tickers in either mode, and sub.deal for
@@ -95,6 +96,8 @@ class MexcMultiplexer {
   private registry: ChannelSpec[] = [];
   private focus: string | null | undefined = undefined; // undefined = not started
   private base: ChannelSpec[] = [];
+  /** The boards' prices are wanted: no coin is open, or they stay live next to it. */
+  private boards = true;
   private saver = false;
   private watch: readonly string[] = [];
   private search: readonly string[] | null = null;
@@ -109,12 +112,14 @@ class MexcMultiplexer {
   /** The focused coin turned out not to exist. */
   private dropped = false;
 
-  /** Switches mode. `null` = scanner (sub.tickers); a symbol = single-coin channels for it. */
-  setFocus(symbol: string | null): void {
-    if (symbol === this.focus) return;
+  /** Switches mode. `null` = scanner (sub.tickers); a symbol = single-coin channels for it, `boards` = and sub.tickers. */
+  setFocus(symbol: string | null, boards = false): void {
+    boards ||= symbol === null;
+    if (symbol === this.focus && boards === this.boards) return;
+    if (symbol !== this.focus) this.dropped = false;
     this.focus = symbol;
-    this.dropped = false;
-    this.base = symbol === null || coinVenue(symbol) ? [] : focusChannels(symbol);
+    this.boards = boards;
+    this.base = symbol === null || this.dropped || coinVenue(symbol) ? [] : focusChannels(symbol);
     this.apply();
   }
 
@@ -137,7 +142,7 @@ class MexcMultiplexer {
     if (this.focus !== undefined) this.apply();
   }
 
-  /** Coins of other exchanges on the boards: their prices come while no coin is open. */
+  /** Coins of other exchanges on the boards: their prices come while the boards are live. */
   setListings(symbols: readonly string[]): void {
     this.listings = symbols;
     if (this.focus !== undefined) this.apply();
@@ -219,12 +224,12 @@ class MexcMultiplexer {
     const focus = this.focus ?? null;
     const next = uniqueChannels([
       ...this.base,
-      ...(focus !== null ? [] : this.saver ? this.starred.filter(mexc).map((s) => focusChannels(s)[0]) : tickersChannels()),
+      ...(!this.boards ? [] : this.saver ? this.starred.filter(mexc).map((s) => focusChannels(s)[0]) : tickersChannels()),
       ...watchChannels(this.watch.filter(mexc), focus, this.saver),
       ...(this.search ? searchChannels(this.search.filter(mexc)) : []),
     ]);
     this.venues.want(
-      [...(focus === null ? [...(this.saver ? [] : this.listings), ...this.starred] : []), ...this.watch],
+      [...(this.boards ? [...(this.saver ? [] : this.listings), ...this.starred] : []), ...this.watch],
       [...(focus && !this.dropped ? [focus] : []), ...(this.saver ? [] : this.watch), ...(this.search ?? [])],
     );
     const frames = diffChannels(this.registry, next);

@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState, type ComponentProps } from "react";
+import { memo, useEffect, useState, type ComponentProps } from "react";
 import type { ContractDrawer } from "./ContractDrawer";
+import { COIN_VIEW_CLASS, useCoinView } from "@/hooks/useCoinView";
 import { coinName } from "@/lib/coinId";
+import { cx } from "./ui/primitives";
 
 type Drawer = typeof ContractDrawer;
 
@@ -15,8 +17,12 @@ export async function preloadDrawer(): Promise<Drawer> {
   return (loaded ??= (await import("./ContractDrawer")).ContractDrawer);
 }
 
-/** The coin page; its empty panel for the moment it takes when a coin is opened before it arrived. */
-export function LazyDrawer(props: ComponentProps<Drawer>) {
+/** The coin page; its empty panel for the moment it takes when a coin is opened before it arrived.
+ * The boards may re-render around it several times a second. `seed` is only read when a coin opens. */
+export const LazyDrawer = memo(LazyPage, (a, b) => a.symbol === b.symbol && a.onClose === b.onClose && a.onOpenContract === b.onOpenContract);
+
+function LazyPage(props: ComponentProps<Drawer>) {
+  const { view } = useCoinView();
   const [Page, setPage] = useState<Drawer | null>(() => loaded);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -43,7 +49,7 @@ export function LazyDrawer(props: ComponentProps<Drawer>) {
     <aside
       aria-busy={!failed}
       data-testid="drawer-shell"
-      className="fixed inset-0 z-40 flex flex-col bg-panel sm:left-auto sm:top-[44px] sm:w-[520px] sm:border-l sm:border-line"
+      className={cx("fixed flex flex-col border-line bg-panel", COIN_VIEW_CLASS[view])}
     >
       <header className="flex h-[44px] shrink-0 items-center justify-between border-b border-line px-2 sm:px-3">
         <h2 className="num text-[13px] font-semibold">{coinName(props.symbol)}</h2>

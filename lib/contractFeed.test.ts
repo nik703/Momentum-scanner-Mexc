@@ -242,3 +242,15 @@ test("timeframe candles of another coin under the same ticker are refused", asyn
   assert.equal(await load("BYBIT", 3, null), "BYBIT");
   assert.equal(await load("MEXC", 3, 100), "MEXC");
 });
+
+test("figures a live ticker leaves out come from the history, also when the ticker was first", async () => {
+  const f = open();
+  status("open");
+  push("push.ticker", { symbol: SYM, lastPrice: 101, timestamp: M + 1_000 });
+  const d = detail(before, []);
+  await calls[0].reply({ ...d, ticker: { ...d.ticker, amount24: 5_000, fundingRate: 0.001 } });
+  push("push.ticker", { symbol: SYM, lastPrice: 102, timestamp: M + 2_000 });
+  await new Promise((r) => setTimeout(r, 300));
+  const t = f.getSnapshot().ticker!;
+  assert.deepEqual([t.lastPrice, t.amount24, t.fundingRate], [102, 5_000, 0.001]);
+});

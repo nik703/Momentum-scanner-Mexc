@@ -53,9 +53,10 @@ A thin line under the top bar shows work in progress: green while data loads, go
 
 ### Contract page
 
-A 520px side panel on desktop, full screen on phones.
+- **Desktop (windows from 900px wide):** the right half of the page, with the leaderboards rearranged and still live in the left half. The button next to ✕ gives the coin the whole page: a large chart with everything else beside it. Your choice is kept for the next coin and the next visit.
+- **Phones:** full screen. Smaller windows: a 520px side panel. The leaderboards pause meanwhile.
 
-- **Header:** copy the symbol, search for another coin, or star it, or open the contract on its exchange with `Trade ↗`.
+- **Header:** copy the symbol, search for another coin, or star it.
 - **Price strip:** live price, 24h change, mark, index, funding and 24h turnover. A `HIST` tag names the exchange that supplied the coin's first load of history (hidden on very narrow screens).
 - **Timeframes:** `1W 1D 12H 4H 1H 30M 15M 5M 3M 1M 10S 1S`. One choice drives the chart, the flow bias and formation detection. A gold button marks a timeframe where price is inside a formation that hasn't broken out; a faded gold glow marks one that has.
 - **Flow bias:** a score from −50 (bearish) to +50 (bullish) over the last 15 candles of the chosen timeframe.
@@ -74,7 +75,7 @@ The flow bias and formations are rule-based estimates, not predictions.
 
 Each has its own switch in the main page's settings, and is on at first.
 
-- **Seasonal themes:** snow from 1 December to 7 January, rabbits and eggs from a week before to a week after Easter Sunday, and pumpkins, a scythe and bats from 24 October to 7 November, by your device's date. Figures stand in the empty part of the title bars; what moves is faint, behind the text, and fades further behind numbers. It stands still if your device asks for less motion, and never shows on the coin page.
+- **Seasonal themes:** snow from 1 December to 7 January, rabbits and eggs from a week before to a week after Easter Sunday, and pumpkins, a scythe and bats from 24 October to 7 November, by your device's date. Figures stand in the empty part of the title bars; what moves is faint, behind the text, and fades around each number. It stands still if your device asks for less motion, and never shows on the coin page itself.
 - **Market mood:** a word in the status bar for how the typical coin is moving in the current window: `ASLEEP`, `CALM`, `HEATING UP`, `ON FIRE`, or `BLEEDING` when at least 70% of coins are falling in a moving market. The levels come from three weeks of past prices: roughly the quietest quarter of the time is asleep, the busiest tenth on fire.
 - **Big move shimmer:** a gold sweep over a row when its coin passes +10% in the current window. At most once per 15 minutes per coin.
 
@@ -198,13 +199,15 @@ The `X-Bootstrap-Stats` response header shows where the candles came from; the p
 
 ### One coin at a time
 
-Opening a contract puts the scanner on hold so all live data goes to that coin:
+On phones and in small windows, opening a contract puts the scanner on hold so all live data goes to that coin:
 
 - The socket swaps the market-wide ticker stream for the coin's own ticker, candle and trade streams.
 - The leaderboards freeze and show `Paused`. The 60-second refresh stops, except that a first load still in progress finishes in the background.
 - Each enabled liquidation source gets its own WebSocket. Exchanges that don't list the coin are dropped.
 
 Closing switches back, and refreshes the leaderboards at once if their last sync is more than 45 seconds old.
+
+On desktop the coin's streams are added to the market-wide one instead. The leaderboards and their Top 10 alerts carry on, also behind a coin that has the whole page (`hooks/useCoinView.ts`).
 
 ### Live chart
 

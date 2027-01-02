@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useScanner } from "@/hooks/useScanner";
 import { migrateLegacyAudio, migrateLegacyLeaderboardLimit, useAudioVolume, useBreakoutTfs, useDataSaver, useBigMoveSweep, useLeaderboardLimit, useMarketMood, useMarkets, useThemeSetting } from "@/hooks/useAppSettings";
+import { useCoinView } from "@/hooks/useCoinView";
 import { prefetchUniverse, universeItem } from "@/hooks/useContractUniverse";
 import type { ContractSeed } from "@/lib/contractFeed";
 import { useLeaderboardAlerts } from "@/hooks/useLeaderboardAlerts";
@@ -97,8 +98,12 @@ export function Scanner() {
     if (process.env.NODE_ENV === "production") navigator.serviceWorker?.register("/sw.js", { updateViaCache: "none" }).catch(() => {});
   }, []);
   const [saver] = useDataSaver();
-  // Single-Coin Focus Mode while the drawer is open: see useScanner.
-  const { store, snap, down, resyncing, formationsFailed, scanning } = useScanner(inspect, formOnly === "1", markets, saver);
+  // Desktop: the boards stay live next to (or behind) the coin page. Elsewhere it covers them, and they
+  // pause while it is open (Single-Coin Focus Mode): see useScanner.
+  const { view: coinView } = useCoinView();
+  const paused = drawerOpen && coinView === "sheet";
+  const split = drawerOpen && coinView === "half";
+  const { store, snap, down, resyncing, formationsFailed, scanning } = useScanner(inspect, coinView !== "sheet", formOnly === "1", markets, saver);
   const mexcOn = markets.includes("MEXC");
 
   // Back on a discarded or reloaded tab: reopen the coin that was open in it.
@@ -109,19 +114,19 @@ export function Scanner() {
   }, [snap.resumed]);
   useEffect(() => onLeave(() => saveCoin(inspect)), [inspect]);
 
-  // Freeze every leaderboard input while focused, so the hidden or stale boards never re-sort or
+  // Freeze every leaderboard input while paused, so the hidden or stale boards never re-sort or
   // re-render (search typing, filter clicks and store snapshots included). React's "adjust state
   // during render" pattern: no effects, no refs.
   type BoardInputs = { rows: typeof snap.rows; tf: Timeframe; minVol: MinVolume; posVol: boolean; formOnly: boolean; scanned: boolean; extras: typeof snap.extras; listedAt: number | null; query: string; limit: number; stale: boolean; syncedAt: number | null };
   const [frozen, setFrozen] = useState<BoardInputs | null>(null);
   const current: BoardInputs = { rows: snap.rows, tf, minVol, posVol: posVol === "1", formOnly: formOnly === "1", scanned: snap.formationsAt !== null, extras: snap.extras, listedAt: snap.listingsAt, query, limit, stale: snap.staleSince !== null, syncedAt: snap.bootstrapAt };
   // The one snapshot published while focused is the first load finishing: let it in.
-  if (inspect && frozen?.syncedAt !== snap.bootstrapAt) setFrozen(current);
-  if (!inspect && frozen) setFrozen(null);
+  if (paused && frozen?.syncedAt !== snap.bootstrapAt) setFrozen(current);
+  if (!paused && frozen) setFrozen(null);
   const board: BoardInputs = frozen ?? current;
 
   const [sweepOn] = useBigMoveSweep();
-  const sweeps = useBigMoves(board.rows, board.tf, sweepOn && !inspect && !board.stale);
+  const sweeps = useBigMoves(board.rows, board.tf, sweepOn && !paused && !board.stale);
   const [moodOn] = useMarketMood();
   const [mood, setMood] = useState<{ key: string; value: Mood | null }>({ key: "", value: null });
   const moodKey = `${board.tf}|${board.stale}|${board.rows.length > 0}|${Math.floor(snap.flushedAt / MOOD_MS)}`;
@@ -131,7 +136,7 @@ export function Scanner() {
   const watching = watch === "1";
   const onBoards = useMemo(() => new Set(board.rows.map((r) => r.symbol)), [board.rows]);
   const offBoards = useMemo(() => starred.filter((s) => !onBoards.has(s)), [starred, onBoards]);
-  useWatchExtras(store, watching && !inspect && snap.bootstrapAt !== null && snap.staleSince === null ? offBoards : null);
+  useWatchExtras(store, watching && !paused && snap.bootstrapAt !== null && snap.staleSince === null ? offBoards : null);
   const watchRows = useMemo(() => {
     if (!watching) return [];
     const by = new Map([...board.extras, ...board.rows].map((r) => [r.symbol, r]));
@@ -201,8 +206,8 @@ export function Scanner() {
   const dismissAlert = (id: string) => (id.startsWith("breakout:") ? breakouts.dismiss(id) : priceAlerts.dismiss(id));
   // The lookup names MEXC's listing of a coin. Without MEXC, its row on the boards is the one meant.
   const openFromLookup = useCallback(
-    (symbol: string) => openContract(mexcOn ? symbol : (snap.rows.find((r) => coinName(r.symbol) === coinName(symbol))?.symbol ?? symbol)),
-    [openContract, mexcOn, snap.rows],
+    (symbol: string) => openContract(mexcOn ? symbol : (store.getSnapshot().rows.find((r) => coinName(r.symbol) === coinName(symbol))?.symbol ?? symbol)),
+    [openContract, mexcOn, store],
   );
 
   // Keyboard shortcuts: 1/2/3 timeframe, T theme, / focus search, Esc clear search.
@@ -288,7 +293,7 @@ export function Scanner() {
     late: snap.late,
     live: snap.status === "CONNECTED",
     volume,
-    isDrawerOpen: Boolean(inspect),
+    isDrawerOpen: paused,
     resyncing: resyncing || board.stale, // restored ranks seed silently
     lastTickAt: snap.lastTickAt,
   });
@@ -320,8 +325,8 @@ export function Scanner() {
 
   return (
     <>
-      <SeasonBackdrop active={!loading && !inspect} />
-      <div className="flex min-h-screen flex-col" data-leaderboard-muted={inspect ? "true" : "false"}>
+      <SeasonBackdrop active={!loading && (!drawerOpen || split)} />
+      <div className="flex min-h-screen flex-col" data-split={split || undefined} data-leaderboard-muted={paused ? "true" : "false"}>
         <TerminalHeader
           timeframe={tf}
           onTimeframe={setTf}
@@ -341,18 +346,19 @@ export function Scanner() {
           onTestPing={onTestPing}
           onOpenContract={openFromLookup}
           focused={inspect !== null}
+          split={split}
           loading={!snap.error && (loading || snap.staleSince !== null || resyncing)}
           scanning={scanning}
         />
 
         {snap.error && (loading || board.stale) && (
-          <div role="alert" className="flex items-center gap-2 border-b border-line bg-loss-tint px-3 py-1.5 text-[12px] text-loss">
+          <div role="alert" className={cx("flex items-center gap-2 border-b border-line bg-loss-tint px-3 py-1.5 text-[12px] text-loss", split && "mr-[50%]")}>
             <Badge tone="loss">Error</Badge>
             {snap.error}. Retrying automatically.
           </div>
         )}
 
-        <main className={cx("grid flex-1 grid-cols-1 content-start gap-2 p-2 sm:p-3 lg:grid-cols-2", board.stale && "opacity-75")}>
+        <main className={cx("grid flex-1 grid-cols-1 content-start gap-2 p-2 sm:p-3", split ? "mr-[50%] min-[1600px]:grid-cols-2" : "lg:grid-cols-2", board.stale && "opacity-75")}>
           {watching && (
             <LeaderboardTable
               title="Watchlist"
@@ -362,13 +368,13 @@ export function Scanner() {
               newBadges={NO_BADGES}
               now={snap.flushedAt}
               totalRanked={watchRows.length}
-              paused={inspect !== null}
+              paused={paused}
               loading={false}
               emptyNote="Tap the star on a coin to add it here."
               selectedSymbol={inspect}
               onSelectContract={setInspect}
               sweeps={sweeps}
-              className="lg:col-span-2"
+              className={split ? "min-[1600px]:col-span-2" : "lg:col-span-2"}
             />
           )}
           <LeaderboardTable
@@ -379,7 +385,7 @@ export function Scanner() {
             newBadges={alerts.gainersNew}
             now={snap.flushedAt}
             totalRanked={ranked.gainers.length}
-            paused={inspect !== null}
+            paused={paused}
             loading={loading}
             emptyNote={emptyNote}
             selectedSymbol={inspect}
@@ -394,7 +400,7 @@ export function Scanner() {
             newBadges={alerts.losersNew}
             now={snap.flushedAt}
             totalRanked={ranked.losers.length}
-            paused={inspect !== null}
+            paused={paused}
             loading={loading}
             emptyNote={emptyNote}
             selectedSymbol={inspect}
@@ -404,7 +410,7 @@ export function Scanner() {
         </main>
 
         <StatusBar
-          focusSymbol={inspect}
+          focusSymbol={paused ? inspect : null}
           saver={saver}
           mood={moodOn ? mood.value : null}
           status={snap.status}

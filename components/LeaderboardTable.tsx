@@ -22,11 +22,12 @@ export interface BoardRow {
   turnover: number | null;
 }
 
-/* rank | contract | price | move % | vol % | window turnover (sm+; stacked under vol % on mobile) */
+/* rank | contract | price | move % | vol % | window turnover (stacked under vol % where it is narrow).
+   `wide:` is the full layout: see globals.css. */
 const GRID =
-  "grid items-center gap-x-2 pl-7 pr-2 sm:pl-8 sm:pr-3 " + // the star sits left of the rank
+  "grid items-center gap-x-2 pl-7 pr-2 wide:pl-8 wide:pr-3 " + // the star sits left of the rank
   "grid-cols-[1.1rem_minmax(0,1fr)_auto_3.9rem_3.6rem] max-[389px]:gap-x-1.5 min-[390px]:grid-cols-[1.5rem_minmax(0,1fr)_auto_4.4rem_4.6rem] " +
-  "sm:grid-cols-[1.75rem_minmax(0,1fr)_minmax(5.5rem,auto)_5.25rem_5rem_4.25rem]";
+  "wide:grid-cols-[1.75rem_minmax(0,1fr)_minmax(5.5rem,auto)_5.25rem_5rem_4.25rem]";
 
 interface RowProps {
   row: BoardRow;
@@ -42,9 +43,8 @@ interface RowProps {
 
 /**
  * One leaderboard row. The WHOLE row is a single click/tap target that opens the Contract
- * Inspection Drawer; the star on its left edge is the only other control. There is deliberately no
- * external link on the main page, so a tap can never open an exchange by accident. That link and the
- * copy action live in the drawer header.
+ * Inspection Drawer; the star on its left edge is the only other control. The app
+ * deliberately never links to an exchange. The copy action lives in the drawer header.
  */
 const Row = memo(
   function Row({ row, side, isNew, magnitude, selected, sweep, onSelectContract }: RowProps) {
@@ -87,31 +87,29 @@ const Row = memo(
           </span>
         )}
 
-        <StarButton symbol={row.symbol} className="absolute left-0 top-0 h-full w-7 sm:w-8" />
+        <StarButton symbol={row.symbol} className="absolute left-0 top-0 h-full w-7 wide:w-8" />
 
         <span role="cell" className="num relative text-[11px] text-fg-3">
           {row.rank}
         </span>
 
-        <span role="cell" className="relative flex min-w-0 flex-col items-start sm:flex-row sm:items-center sm:gap-1.5">
+        <span role="cell" className="relative flex min-w-0 flex-col items-start wide:flex-row wide:items-center wide:gap-1.5">
           <span className="min-w-0 max-w-full truncate font-medium text-fg group-hover:underline group-hover:decoration-fg-3 group-hover:underline-offset-2">
             {base}
-            <span className="hidden text-fg-3 sm:inline">_USDT</span>
+            <span className="hidden text-fg-3 wide:inline">_USDT</span>
           </span>
           {/* Phones: under the name, which needs the full width. */}
           {(isNew || venue) && (
-            <span className="flex gap-1 text-[9px] uppercase leading-[9px] tracking-wide text-fg-3 sm:hidden">
+            <span className="flex gap-1 text-[9px] uppercase leading-[9px] tracking-wide text-fg-3 wide:hidden">
               {isNew && <span className="font-semibold text-alert">New</span>}
               {venue && MARKET_LABEL[venue]}
             </span>
           )}
-          {venue && <span className="hidden shrink-0 text-[10px] text-fg-3 sm:inline">{MARKET_LABEL[venue]}</span>}
+          {venue && <span className="hidden shrink-0 text-[10px] text-fg-3 wide:inline">{MARKET_LABEL[venue]}</span>}
           {isNew && (
-            <>
-              <Badge tone="alert" className="shrink-0 max-sm:hidden">
-                New
-              </Badge>
-            </>
+            <span className="hidden shrink-0 wide:contents">
+              <Badge tone="alert">New</Badge>
+            </span>
           )}
         </span>
 
@@ -132,10 +130,10 @@ const Row = memo(
 
         <span role="cell" className="relative flex flex-col items-end leading-[13px]">
           <span className={cx("num text-[12px]", volTone)}>{fmtPct(vol, 1)}</span>
-          <span className="num text-[10px] text-fg-3 sm:hidden">{row.turnover === null ? "" : fmtUsd(row.turnover)}</span>
+          <span className="num text-[10px] text-fg-3 wide:hidden">{row.turnover === null ? "" : fmtUsd(row.turnover)}</span>
         </span>
 
-        <span role="cell" className="num relative hidden text-right text-[11.5px] text-fg-2 sm:block">
+        <span role="cell" className="num relative hidden text-right text-[11.5px] text-fg-2 wide:block">
           {row.turnover === null ? "—" : fmtUsd(row.turnover)}
         </span>
       </div>
@@ -257,7 +255,7 @@ export function LeaderboardTable({
               {sortArrow}
             </span>
           </button>
-          <span role="columnheader" className="hidden text-right sm:block">{timeframe} Vol $</span>
+          <span role="columnheader" className="hidden text-right wide:block">{timeframe} Vol $</span>
         </div>
       </div>
 

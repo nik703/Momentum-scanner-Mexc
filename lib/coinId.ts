@@ -58,33 +58,6 @@ export function venueSymbol(base: string, venue: Venue): string {
   }
 }
 
-export function tradeUrl(id: string): string {
-  const c = parseCoinId(id);
-  const b = c?.base ?? "";
-  switch (c?.market) {
-    case "BINANCE":
-      return `https://www.binance.com/en/futures/${b}USDT`;
-    case "OKX":
-      return `https://www.okx.com/trade-swap/${b.toLowerCase()}-usdt-swap`;
-    case "BYBIT":
-      return `https://www.bybit.com/trade/usdt/${b}USDT`;
-    case "BITGET":
-      return `https://www.bitget.com/futures/usdt/${b}USDT`;
-    case "GATE":
-      return `https://www.gate.com/futures/USDT/${b}_USDT`;
-    case "HYPER":
-      return `https://app.hyperliquid.xyz/trade/${venueSymbol(b, "HYPER")}`;
-    case "BINGX":
-      return `https://bingx.com/en/perpetual/${b}-USDT`;
-    case "KUCOIN":
-      return `https://www.kucoin.com/futures/trade/${venueSymbol(b, "KUCOIN")}`;
-    case "WEEX":
-      return `https://www.weex.com/futures/${b}-USDT`;
-    default:
-      return `https://futures.mexc.com/exchange/${encodeURIComponent(id)}`;
-  }
-}
-
 /* ---- which exchanges the boards use (a setting) ---- */
 export const MARKETS_KEY = "mexc_markets";
 export type MarketMode = "all" | "several" | "one";

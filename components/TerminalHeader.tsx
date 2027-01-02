@@ -50,6 +50,8 @@ interface Props {
   onOpenContract: (symbol: string) => void;
   /** Single-coin focus mode (drawer open): the lookup doesn't refresh a list it already has. */
   focused: boolean;
+  /** A coin page has the right half of the page. */
+  split: boolean;
 }
 
 function VolumeFilter(p: Pick<Props, "minVolume" | "onMinVolume">) {
@@ -205,7 +207,7 @@ export function TerminalHeader(p: Props) {
 
       {/* Below lg the volume filters move to a secondary toolbar so the top bar stays 44px tall.
           Both bars stack above the startup overlay (z-[22]), so they work while the boards load. */}
-      <div className="relative z-[25] flex flex-wrap items-center gap-2 border-b border-line bg-panel px-2 py-1.5 sm:px-3 lg:hidden">
+      <div className={cx("relative z-[25] flex flex-wrap items-center gap-2 border-b border-line bg-panel px-2 py-1.5 sm:px-3 lg:hidden", p.split && "mr-[50%]")}>
         <VolumeFilter {...p} />
         <div className="ml-auto flex">
           <FilterToggles {...p} />

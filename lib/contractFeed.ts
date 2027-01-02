@@ -715,6 +715,8 @@ export class ContractFeed {
     }
 
     this.ticker = { ...detail.ticker, ...(this.ticker ?? {}) };
+    // 0 = the live ticker that came first didn't say: some exchanges' streams leave these out.
+    for (const k of ["amount24", "volume24", "fundingRate"] as const) this.ticker[k] ||= detail.ticker[k];
     this.syncTickerPrice();
     const shown = gap && venue && this.mode === this.own && this.snap.detail ? this.snap.detail : detail;
     this.snap = {

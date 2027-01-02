@@ -72,13 +72,20 @@ const NO_OVERLAYS: ActiveOverlays = {};
 const NO_ALERTS: readonly PriceAlert[] = [];
 
 interface ViewState extends PanState {
-  bars: number;
+  /** null = as many as the chart's size shows at 100%. */
+  bars: number | null;
   /** Future slots that were reserved when the pan began, kept so candles don't change width. */
   pad: number;
   /** Price range set by hand; null = fit the visible candles. */
   range: PriceRange | null;
 }
 /** Following live, auto-scaled. */
+/** Height, candles shown at 100% and the most that fit, per size of the coin page. */
+const SIZE = {
+  sheet: { height: "min(240px, max(150px, 45vh))", bars: DEFAULT_BARS, max: 60 }, // shorter on a phone held sideways: the page has to stay scrollable around it
+  half: { height: "clamp(240px, 42dvh, 480px)", bars: 54, max: 120 },
+  full: { height: "max(260px, 100dvh - 180px)", bars: 110, max: 200 }, // all that the bars around it leave
+} as const;
 const HOME = { ...LIVE_PAN, pad: 0, range: null } as const;
 
 type Gesture =
@@ -138,7 +145,7 @@ function ToolButton({
 export function MicroChart({
   candles,
   timeframe,
-  height = 240,
+  size = "sheet",
   emptyLabel,
   timeframeControl,
   livePrice,
@@ -166,7 +173,7 @@ export function MicroChart({
   alerts?: readonly PriceAlert[];
   /** Set an alert at the crosshair's price (the "+" on the price axis). `text` is the price as shown. */
   onAddAlert?: (price: number, text: string) => void;
-  height?: number;
+  size?: keyof typeof SIZE;
   emptyLabel: string;
   /** The timeframe buttons, rendered in the toolbar after the zoom controls. */
   timeframeControl?: ReactNode;
@@ -196,7 +203,7 @@ export function MicroChart({
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hoverRef = useRef<Hover | null>(null);
-  const sizeRef = useRef({ w: 0, h: height, dpr: 1 });
+  const sizeRef = useRef({ w: 0, h: 240, dpr: 1 });
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef<Gesture>({ kind: "none" });
   /** The candle under the crosshair, as last painted: it changes with the pointer, but also with new candles and zoom. */
@@ -206,10 +213,10 @@ export function MicroChart({
   // the pointer math line up with the drawn plot. Only updated when it actually changes.
   const [axisW, setAxisW] = useState(58);
   const [views, setViews] = useState<Record<ChartTimeframe, ViewState>>({
-    "1M": { bars: DEFAULT_BARS, ...HOME },
-    "10S": { bars: DEFAULT_BARS, ...HOME },
-    "1S": { bars: DEFAULT_BARS, ...HOME },
-    TF: { bars: DEFAULT_BARS, ...HOME },
+    "1M": { bars: null, ...HOME },
+    "10S": { bars: null, ...HOME },
+    "1S": { bars: null, ...HOME },
+    TF: { bars: null, ...HOME },
   });
   // Another timeframe starts live and auto-scaled; its zoom is kept.
   const viewKey = `${timeframe}:${tfIntervalMs}`;
@@ -234,14 +241,15 @@ export function MicroChart({
   );
 
   // ---- derived viewport (render scope: plain values, no refs) ----
-  const capacity = timeframe === "TF" ? 60 : capacityFor(timeframe);
+  const capacity = timeframe === "TF" ? SIZE[size].max : capacityFor(timeframe);
+  const homeBars = clampBars(SIZE[size].bars, capacity);
   const view = views[timeframe];
-  const visibleBars = clampBars(view.bars, capacity);
+  const visibleBars = clampBars(view.bars ?? homeBars, capacity);
   const times = candles.map((c) => c.t);
   const rightOffset = offsetOf(times, view, visibleBars);
   const following = isLive(view);
   const n = candles.length;
-  const zoomPct = Math.round((DEFAULT_BARS / visibleBars) * 100);
+  const zoomPct = Math.round((homeBars / visibleBars) * 100);
 
   const setView = useCallback(
     (fn: (v: ViewState) => ViewState) => setViews((all) => ({ ...all, [timeframe]: fn(all[timeframe]) })),
@@ -447,7 +455,7 @@ export function MicroChart({
       mo.disconnect();
       mq?.removeEventListener("change", onDpr);
     };
-  }, [height, schedule, drawCanvas]);
+  }, [schedule, drawCanvas]);
 
   useEffect(
     () => () => {
@@ -471,7 +479,7 @@ export function MicroChart({
   const pad = following ? (reserving ? FORMATION_FUTURE_BARS : 0) : view.pad;
   const slotWidth = () => Math.max(10, Math.max(10, sizeRef.current.w - axisW) - RIGHT_MARGIN_PX) / (visibleBars + pad);
 
-  const zoomBy = (factor: number) => setView((v) => ({ ...v, bars: zoomBars(clampBars(v.bars, capacity), factor, capacity) }));
+  const zoomBy = (factor: number) => setView((v) => ({ ...v, bars: zoomBars(clampBars(v.bars ?? homeBars, capacity), factor, capacity) }));
   const zoomTo = (bars: number) => setView((v) => ({ ...v, bars: clampBars(bars, capacity) }));
   const panBy = (bars: number) =>
     setView((v) => {
@@ -483,7 +491,7 @@ export function MicroChart({
     });
   const setRange = (range: PriceRange | null) => setView((v) => ({ ...v, range }));
   const goLive = () => setView((v) => ({ ...v, ...HOME }));
-  const resetZoom = () => setView(() => ({ bars: DEFAULT_BARS, ...HOME }));
+  const resetZoom = () => setView(() => ({ bars: null, ...HOME }));
 
   // Wheel / trackpad: vertical = zoom (follow mode keeps the newest bar anchored right),
   // horizontal = pan. A native non-passive listener, so the page doesn't scroll.
@@ -499,7 +507,7 @@ export function MicroChart({
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1; // lines / pages -> px
       const factor = Math.exp((e.deltaY * unit) / 300);
       // Fractions of a bar add up: a trackpad sends many small steps.
-      setView((v) => ({ ...v, bars: Math.min(capacity, Math.max(MIN_BARS, Math.min(v.bars, capacity) * factor)) }));
+      setView((v) => ({ ...v, bars: Math.min(capacity, Math.max(MIN_BARS, Math.min(v.bars ?? homeBars, capacity) * factor)) }));
     };
   });
   useEffect(() => {
@@ -748,8 +756,7 @@ export function MicroChart({
           <span>—</span>
         )}
       </div>
-      {/* Shorter on a phone held sideways: the page has to stay scrollable around it. */}
-      <div ref={wrapRef} className="relative w-full" style={{ height: `calc(min(${height}px, max(150px, 45vh)) + ${macd ? MACD_H : 0}px)` }}>
+      <div ref={wrapRef} className="relative w-full" style={{ height: size === "full" ? SIZE.full.height : `calc(${SIZE[size].height} + ${macd ? MACD_H : 0}px)` }}>
         <canvas
           ref={canvasRef}
           tabIndex={0}

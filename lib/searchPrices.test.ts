@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { diffChannels, focusChannels, searchChannels, tickersChannels, uniqueChannels } from "./mexcSocket.ts";
+import { diffChannels, focusChannels, mexcSocket, searchChannels, tickersChannels, uniqueChannels } from "./mexcSocket.ts";
 import { LIVE_MS, SearchPrices } from "./searchPrices.ts";
 
 test("the newest of ticker and trade wins, and old prices stop being live", () => {
@@ -39,4 +39,17 @@ test("searching never drops a channel the page itself needs", () => {
   assert.deepEqual(methods(diffChannels(searching, page)), ["unsub.tickers:", "unsub.deal:ETH_USDT"]);
   const boards = tickersChannels();
   assert.deepEqual(diffChannels(boards, uniqueChannels([...boards, ...searchChannels([])])), []);
+});
+
+test("on desktop the boards' prices keep coming while a coin is open; elsewhere they stop", () => {
+  mexcSocket.setFocus(null);
+  mexcSocket.setFocus("BTC_USDT", true);
+  assert.deepEqual(mexcSocket.activeChannels(), ["ticker:BTC_USDT", "kline:BTC_USDT", "deal:BTC_USDT", "tickers"]);
+  mexcSocket.setFocus("BTC_USDT"); // the window became small
+  assert.deepEqual(mexcSocket.activeChannels(), ["ticker:BTC_USDT", "kline:BTC_USDT", "deal:BTC_USDT"]);
+  mexcSocket.setFocus("BTC_USDT", true);
+  mexcSocket.dropFocusChannels("BTC_USDT");
+  assert.deepEqual(mexcSocket.activeChannels(), ["tickers"]);
+  mexcSocket.setFocus(null);
+  assert.deepEqual(mexcSocket.activeChannels(), ["tickers"]);
 });

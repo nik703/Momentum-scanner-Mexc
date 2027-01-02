@@ -15,13 +15,14 @@ import {
   useSmoothSetting,
   useThemeSetting,
 } from "@/hooks/useAppSettings";
+import { COIN_VIEW_CLASS, useCoinView, type CoinView } from "@/hooks/useCoinView";
 import { useContractFeed } from "@/hooks/useContractFeed";
 import { useCrossExchangeLiquidations } from "@/hooks/useCrossExchangeLiquidations";
 import { useFormationHighlights } from "@/hooks/useFormationHighlights";
 import { useTfCandles, useTfPending } from "@/hooks/useTfCandles";
 import { playLongLiqPing, playShortLiqPing, unlockAudio } from "@/lib/audio";
 import { calculateBiasScore, type BiasDeal, type BiasLiq, type BiasResult } from "@/lib/biasScore";
-import { coinName, coinVenue, MARKET_LABEL, tradeUrl, type Market } from "@/lib/coinId";
+import { coinName, coinVenue, MARKET_LABEL, type Market } from "@/lib/coinId";
 import { averageTrueRange, detectChartFormation, type Formation } from "@/lib/formations";
 import { CHART_TF_MS, CHART_TIMEFRAMES, isSubMinute, tfLabel, type ChartTf } from "@/lib/timeframes";
 import type { ContractFeed, ContractSeed, ContractSnapshot } from "@/lib/contractFeed";
@@ -193,7 +194,7 @@ function PriceStrip({
   return (
     <div
       data-testid="drawer-price-row"
-      className="flex items-center justify-between gap-2 border-b border-line px-3 py-1.5 sm:flex-row sm:items-center sm:justify-between sm:px-4 sm:py-2.5"
+      className="flex items-center justify-between gap-2 border-b border-line px-3 py-1.5 full:col-span-2 sm:flex-row sm:items-center sm:justify-between sm:px-4 sm:py-2.5"
     >
       <div data-testid="drawer-price-block" className="shrink-0">
         <LivePrice live={live} value={t?.lastPrice ?? null} format={fmt} />
@@ -209,7 +210,7 @@ function PriceStrip({
       {source && <HistorySourceTag source={source} own={own} />}
       <div
         data-testid="drawer-stats-grid"
-        className="num grid min-w-0 grid-cols-2 grid-rows-2 gap-x-2.5 gap-y-0.5 text-right text-[10px] leading-tight tabular-nums sm:gap-x-5 sm:gap-y-1 sm:text-[11px]"
+        className="num grid min-w-0 grid-cols-2 grid-rows-2 gap-x-2.5 gap-y-0.5 text-right text-[10px] leading-tight tabular-nums sm:gap-x-5 sm:gap-y-1 sm:text-[11px] full:grid-cols-4 full:grid-rows-1 full:gap-x-8 full:text-[12px]"
       >
         <MetaCell stat="mark" short="MRK" long="Mark" value={t && own === "MEXC" ? fmt(t.fairPrice) : "—"} />
         <MetaCell stat="index" short="IDX" long="Index" value={t && own === "MEXC" ? fmt(t.indexPrice) : "—"} />
@@ -356,9 +357,9 @@ function DrawerLoadingLine({ symbol, status }: { symbol: string; status: Contrac
 }
 
 /**
- * Contract Inspection Drawer: a 520px right slide-over below the top bar on desktop, and a
- * full-screen sheet on mobile. It is not modal, but the scanner and its Top 10 alerts are on hold
- * while a coin is open.
+ * Contract Inspection Drawer. On desktop it has the right half of the page or, maximised, all of it,
+ * and the boards stay live. In small windows it is a 520px slide-over, on phones the whole screen: there
+ * the scanner and its Top 10 alerts are on hold while a coin is open.
  */
 export function ContractDrawer({
   symbol,
@@ -373,6 +374,7 @@ export function ContractDrawer({
 }) {
   const [feed, liveFeed] = useContractFeed(symbol, seed);
   const [lookup, setLookup] = useState("");
+  const { view, toggle } = useCoinView();
   const closeRef = useRef<HTMLButtonElement>(null);
   // Liquidation pings only fire for events received after this moment. The drawer is keyed by
   // symbol, so switching contracts remounts it and re-arms the guard.
@@ -381,22 +383,28 @@ export function ContractDrawer({
     drawerOpenedAtRef.current = Date.now();
   }, []);
 
-  // Move focus into the drawer on open, and give it back to the trigger on close. On phones the
-  // drawer covers the boards, so they can't be reached by keyboard or screen reader meanwhile.
+  // Where the drawer covers the boards (phones, maximised) they can't be reached by keyboard or screen
+  // reader, or scrolled. Before the next effect: closing has to lift this before focus goes back.
   const rootRef = useRef<HTMLElement>(null);
   useEffect(() => {
-    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeRef.current?.focus({ preventScroll: true });
     const phone = window.matchMedia("(max-width: 639.9px)");
     const behind = [...(rootRef.current?.parentElement?.children ?? [])].filter((el) => el !== rootRef.current) as HTMLElement[];
-    const cover = () => behind.forEach((el) => (el.inert = phone.matches));
+    const cover = () => behind.forEach((el) => (el.inert = view === "full" || phone.matches));
     cover();
     phone.addEventListener("change", cover);
+    if (view === "full") document.documentElement.style.overflow = "hidden";
     return () => {
       phone.removeEventListener("change", cover);
       behind.forEach((el) => (el.inert = false));
-      prev?.focus({ preventScroll: true });
+      document.documentElement.style.overflow = "";
     };
+  }, [view]);
+
+  // Move focus into the drawer on open, and give it back to the trigger on close.
+  useEffect(() => {
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeRef.current?.focus({ preventScroll: true });
+    return () => prev?.focus({ preventScroll: true });
   }, []);
 
   const wsOk = feed.ws === "open";
@@ -409,7 +417,8 @@ export function ContractDrawer({
       aria-modal="false"
       aria-labelledby="drawer-title"
       data-testid="contract-drawer"
-      className="drawer-enter fixed inset-0 z-40 flex flex-col bg-panel sm:left-auto sm:top-[44px] sm:w-[520px] sm:border-l sm:border-line"
+      data-view={view}
+      className={cx("drawer-enter fixed flex flex-col border-line bg-panel", COIN_VIEW_CLASS[view])}
     >
       {/* Swiping over the bar must not scroll the boards behind it. */}
       <header className="relative flex h-[44px] shrink-0 touch-none items-center gap-2 border-b border-line px-2 sm:px-3">
@@ -440,15 +449,23 @@ export function ContractDrawer({
           placeholder="Search"
           className="min-w-[4.5rem] flex-1 sm:max-w-[11rem]"
         />
-        <a
-          href={tradeUrl(symbol)}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="ml-auto inline-flex h-7 shrink-0 items-center rounded-[3px] border border-line px-2 text-[11px] text-fg-2 hover:text-fg"
-        >
-          Trade ↗
-        </a>
+        {/* To the right edge, whatever width the lookup leaves. */}
+        <span aria-hidden className="ml-auto" />
         <DrawerSettings />
+        {view !== "sheet" && (
+          <button
+            type="button"
+            onClick={toggle}
+            aria-label={view === "full" ? "Show next to the coin lists" : "Use the whole page"}
+            title={view === "full" ? "Half page, next to the coin lists" : "Whole page"}
+            data-testid="drawer-maximise"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[3px] border border-line text-fg-2 hover:text-fg"
+          >
+            <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.4">
+              {view === "full" ? <path d="M2.5 2.5h11v11h-11zM8 2.5v11" /> : <path d="M9.5 2.5h4v4M6.500 13.500h-4v-4M13.500 2.500L9 7M2.500 13.500L7 9" />}
+            </svg>
+          </button>
+        )}
         <button
           ref={closeRef}
           type="button"
@@ -484,7 +501,7 @@ export function ContractDrawer({
               </div>
             )}
           >
-            <InspectorBody symbol={symbol} feed={feed} live={liveFeed} drawerOpenedAtRef={drawerOpenedAtRef} />
+            <InspectorBody view={view} symbol={symbol} feed={feed} live={liveFeed} drawerOpenedAtRef={drawerOpenedAtRef} />
           </ErrorBoundary>
         )}
       </div>
@@ -493,11 +510,13 @@ export function ContractDrawer({
 }
 
 function InspectorBody({
+  view,
   symbol,
   feed,
   live,
   drawerOpenedAtRef,
 }: {
+  view: CoinView;
   symbol: string;
   feed: ContractSnapshot;
   live: ContractFeed;
@@ -569,12 +588,13 @@ function InspectorBody({
   const liqReady = liqs.enabled.some((id) => liqs.status[id] === "open") || liqs.enabled.every((id) => liqs.status[id] === "closed");
 
   return (
-    <>
+    // Whole page: the chart on the left, everything else in a column on the right.
+    <div className="full:grid full:min-h-full full:grid-cols-[minmax(0,1fr)_clamp(340px,27vw,440px)] full:grid-rows-[auto_auto_auto_1fr]">
       {/* Price + 2x2 ticker strip (single row at all widths) */}
       <PriceStrip ticker={feed.ticker} priceScale={feed.detail?.priceScale ?? null} live={live} source={feed.source ?? null} own={coinVenue(symbol) ?? "MEXC"} />
 
       {/* Bias */}
-      <div className="border-b border-line px-2 pb-3 pt-2.5 sm:px-3">
+      <div className="border-b border-line px-2 pb-3 pt-2.5 sm:px-3 full:col-start-2 full:border-l">
         <DirectionalBiasBar bias={bias} liqReady={liqReady} pending={bias.timeframe !== tf || !tfCandles.length} />
       </div>
       {formationsOn && (
@@ -588,8 +608,9 @@ function InspectorBody({
       )}
 
       {/* Chart: the toolbar (zoom, timeframes) is rendered by MicroChart */}
-      <div className="border-b border-line px-2 py-2 sm:px-3">
+      <div className="border-b border-line px-2 py-2 sm:px-3 full:sticky full:top-0 full:col-start-1 full:row-span-3 full:row-start-2 full:self-start full:border-b-0">
         <MicroChart
+          size={view}
           candles={tfCandles}
           timeframe={chartTf}
           tfIntervalMs={CHART_TF_MS[tf]}
@@ -626,10 +647,10 @@ function InspectorBody({
       </div>
 
       {/* Liquidations */}
-      <div className="px-2 py-2 sm:px-3">
+      <div className="px-2 py-2 sm:px-3 full:col-start-2 full:border-l full:border-line">
         <LiquidationsPanel snap={liqs} onOpenSources={() => openSettings("drawer-settings", "sources")} />
       </div>
-    </>
+    </div>
   );
 }
 
@@ -809,7 +830,7 @@ function FormationStrip({
       data-confidence={f?.confidence ?? ""}
       data-broke-out={f?.brokeOut ?? ""}
       data-target-pct={f?.estimate ? f.targetPct.toFixed(2) : ""}
-      className="num flex h-[28px] items-center gap-x-3 overflow-hidden whitespace-nowrap border-b border-line px-2 font-mono text-[11px] tabular-nums sm:px-3"
+      className="num flex h-[28px] items-center gap-x-3 overflow-hidden whitespace-nowrap border-b border-line px-2 font-mono text-[11px] tabular-nums sm:px-3 full:col-start-2 full:border-l"
       title={
         f?.brokeOut
           ? `${f.pattern} on ${tfLabel(tf)}: price has left the pattern ${f.brokeOut === "UP" ? "upwards" : "downwards"}.`
