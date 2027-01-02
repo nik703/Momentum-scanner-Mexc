@@ -13,12 +13,15 @@ import { unlockAudio } from "@/lib/audio";
 import { openLayer } from "@/lib/backLayers";
 import { SOURCES, SOURCE_IDS, type SourceId } from "@/lib/liqSources";
 import { sourceStatusStore, type SourceStatus } from "@/lib/sourceStatus";
+import { CopyButton } from "./CopyButton";
 import { cx } from "./ui/primitives";
 
 const OPEN_EVENT = "mx:open-settings";
 
 /** Source repository (`git remote get-url origin`), linked at the foot of every settings cog. */
 export const REPO_URL = "https://github.com/nik703/Momentum-scanner-Mexc";
+/** The author's own Ethereum address (also Base, Polygon and other EVM networks). */
+const ETH_ADDRESS = "0x04a13b381517e8754b6e21bcd6dd8122829f210b";
 const REPO_PATH = REPO_URL.replace(/^https:\/\//, "");
 
 /**
@@ -46,7 +49,7 @@ function CogIcon() {
  * capture-phase window listener runs before the app's bubble-phase Escape handler (which closes
  * the Contract Inspection Drawer) and stops the event there, so the drawer stays open. A second
  * Escape then reaches the drawer. A field with an unsaved edit (data-unsaved) comes before both:
- * its Escape only reverts the edit. The cog's panel ends with the source-repository link.
+ * its Escape only reverts the edit. The cog's panel ends with the source-repository link and the ETH address.
  */
 export function SettingsPopover({
   label,
@@ -58,7 +61,7 @@ export function SettingsPopover({
   label: string;
   children: ReactNode;
   testId: string;
-  /** Instead of the cog; the panel then has no repository link. */
+  /** Instead of the cog; the panel then has no repository link or ETH address. */
   icon?: ReactNode;
   /** "left": the panel hangs from the left edge of the nearest positioned ancestor. */
   align?: "right" | "left";
@@ -165,6 +168,13 @@ export function SettingsPopover({
             </a>
             <span className="num text-[10px] text-fg-3" data-testid={`${testId}-version`}>
               v{process.env.NEXT_PUBLIC_APP_VERSION}
+            </span>
+          </div>}
+          {!icon && <div className="flex h-6 items-center gap-2 px-2.5 text-[10px] text-fg-3" data-section="eth">
+            <span>ETH</span>
+            <span title={ETH_ADDRESS}>{ETH_ADDRESS.slice(0, 10)}…{ETH_ADDRESS.slice(-10)}</span>
+            <span className="-mr-1.5 ml-auto flex">
+              <CopyButton text={ETH_ADDRESS} what="Ethereum address" testId={`${testId}-copy-eth`} />
             </span>
           </div>}
         </div>

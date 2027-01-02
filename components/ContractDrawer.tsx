@@ -33,6 +33,7 @@ import type { Candle } from "@/lib/types";
 import { fmtPct, fmtUsd1, makePriceFormatter } from "@/lib/format";
 import type { ContractTicker, HistorySource } from "@/lib/types";
 import { DirectionalBiasBar } from "./DirectionalBiasBar";
+import { CopyButton } from "./CopyButton";
 import { ContractLookup } from "./ContractLookup";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { IndicatorsPanel } from "./IndicatorsPanel";
@@ -254,44 +255,6 @@ function HistorySourceTag({ source, own }: { source: HistorySource; own: Market 
   );
 }
 
-/** One-click copy of the contract symbol (moved here from the leaderboard rows). */
-function CopySymbol({ symbol }: { symbol: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 1200);
-    return () => clearTimeout(t);
-  }, [copied]);
-  return (
-    <button
-      type="button"
-      data-testid="drawer-copy"
-      aria-label={copied ? `Copied ${symbol}` : `Copy ${symbol}`}
-      title={copied ? "Copied" : "Copy symbol"}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(symbol);
-          setCopied(true);
-        } catch {
-          /* clipboard unavailable (insecure context / permission denied) */
-        }
-      }}
-      className={cx("inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px]", copied ? "text-gain" : "text-fg-3 hover:text-fg")}
-    >
-      {copied ? (
-        <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
-          <path d="M3 8.5l3 3 7-7" />
-        </svg>
-      ) : (
-        <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden>
-          <rect x="5" y="5" width="8.5" height="8.5" rx="1" />
-          <path d="M10.5 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1h2" />
-        </svg>
-      )}
-    </button>
-  );
-}
-
 /** Drawer cog: theme, shared alert volume (+ Long/Short audition), smoothing, background price, liquidation sources. */
 function DrawerSettings() {
   const [theme, setTheme] = useThemeSetting();
@@ -427,7 +390,7 @@ export function ContractDrawer({
           <span className="hidden font-normal text-fg-3 min-[400px]:inline">_USDT</span>
         </h2>
         <StarButton symbol={symbol} className="-mx-1 h-8 w-7 shrink-0" />
-        <CopySymbol symbol={`${coinName(symbol)}_USDT`} />
+        <CopyButton text={`${coinName(symbol)}_USDT`} what="symbol" testId="drawer-copy" />
         {/* "Perp" yields its slot to the lookup on narrow screens. */}
         <span className="hidden sm:contents">
           <Badge>{venue ? MARKET_LABEL[venue] : "Perp"}</Badge>
