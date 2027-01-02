@@ -17,6 +17,7 @@ export function StatusBar({
   audioLocked,
   focusSymbol,
   mood,
+  saver,
   baselineSource = "MEXC",
 }: {
   status: WsStatus;
@@ -28,6 +29,8 @@ export function StatusBar({
   audioLocked: boolean;
   /** Single-coin focus mode: market-wide stream and scanner sync are paused. */
   focusSymbol: string | null;
+  /** Data saver: the time is that of the last refresh. */
+  saver: boolean;
   /** How the whole list is moving in the current window; null hides it. */
   mood: Mood | null;
   /** Venue of the scanner's baseline candles; shown when MEXC REST was unavailable. */
@@ -59,7 +62,15 @@ export function StatusBar({
         TRACKED <span className="text-fg">{tracked}</span>
       </span>
       <span>
-        <span className="hidden sm:inline">LAST </span>TICK{" "}
+        {saver ? (
+          <>
+            <span className="hidden sm:inline">DATA </span>SAVER{" "}
+          </>
+        ) : (
+          <>
+            <span className="hidden sm:inline">LAST </span>TICK{" "}
+          </>
+        )}
         <span className="text-fg">
           {fmtClock(lastTickAt).slice(0, 8)}
           <span className="hidden sm:inline">{fmtClock(lastTickAt).slice(8)}</span>

@@ -147,3 +147,19 @@ test("contracts that arrive after a sync with gaps are marked as late", () => {
   st.applyBootstrap(pay(now + 2, "MEXC", sym("A_USDT", 10, now), sym("B_USDT", 10, now), sym("C_USDT", 10, now)));
   assert.equal(st.getSnapshot().late.size, 0);
 });
+
+test("data saver: every sync brings its own prices, also for other exchanges' coins", () => {
+  const st = new ScannerStore();
+  st.setSaver(true);
+  const list = (generatedAt: number, price: number, at: number) => st.applyListings({ generatedAt, pending: 0, down: [], symbols: [sym("XMR_USDT.OKX", price, at)] });
+  st.applyBootstrap(pay(now, "MEXC", sym("A_USDT", 10, now)));
+  st.applyTickers([{ symbol: "A_USDT", lastPrice: 11 }]); // the last live one, from before it was switched on
+  list(now, 5, now);
+  assert.equal(rows(st).A_USDT.price, 11);
+  st.applyBootstrap(pay(now + 1, "MEXC", sym("A_USDT", 12, now + 1)));
+  list(now + 1, 6, now); // new price, same candles
+  assert.equal(rows(st).A_USDT.price, 12);
+  assert.equal(rows(st)["XMR_USDT.OKX"].price, 6);
+  list(now + 2, 7, now + 2);
+  assert.equal(rows(st)["XMR_USDT.OKX"].price, 7);
+});

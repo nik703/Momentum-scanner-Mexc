@@ -313,13 +313,3 @@ export function detectChartFormation(
     stepMs,
   };
 }
-
-/** Open time of a (possibly fractional or future) window index. */
-export function formationTime(f: Pick<Formation, "times" | "stepMs">, i: number): number {
-  const last = f.times.length - 1;
-  if (i >= 0 && i <= last && Number.isInteger(i)) return f.times[i];
-  if (i > last) return f.times[last] + (i - last) * f.stepMs;
-  const lo = Math.max(0, Math.floor(i));
-  const hi = Math.min(last, lo + 1);
-  return f.times[lo] + (f.times[hi] - f.times[lo]) * (i - lo);
-}

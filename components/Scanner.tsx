@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useScanner } from "@/hooks/useScanner";
-import { migrateLegacyAudio, migrateLegacyLeaderboardLimit, useAudioVolume, useBreakoutTfs, useBigMoveSweep, useLeaderboardLimit, useMarketMood, useMarkets, useThemeSetting } from "@/hooks/useAppSettings";
+import { migrateLegacyAudio, migrateLegacyLeaderboardLimit, useAudioVolume, useBreakoutTfs, useDataSaver, useBigMoveSweep, useLeaderboardLimit, useMarketMood, useMarkets, useThemeSetting } from "@/hooks/useAppSettings";
 import { prefetchUniverse, universeItem } from "@/hooks/useContractUniverse";
 import type { ContractSeed } from "@/lib/contractFeed";
 import { useLeaderboardAlerts } from "@/hooks/useLeaderboardAlerts";
@@ -19,7 +19,7 @@ import { marketMood, type Mood } from "@/lib/mood";
 import { loadCoin, onLeave, saveCoin } from "@/lib/resume";
 import { symbolMatcher } from "@/lib/symbol";
 import { TIMEFRAMES, type ScannerRow, type Timeframe } from "@/lib/types";
-import { ContractDrawer } from "./ContractDrawer";
+import { LazyDrawer, preloadDrawer } from "./LazyDrawer";
 import { LeaderboardTable, type BoardRow } from "./LeaderboardTable";
 import { PriceAlertBanner, type FiredAlert } from "./PriceAlertBanner";
 import { SeasonBackdrop } from "./SeasonBackdrop";
@@ -96,8 +96,9 @@ export function Scanner() {
   useEffect(() => {
     if (process.env.NODE_ENV === "production") navigator.serviceWorker?.register("/sw.js", { updateViaCache: "none" }).catch(() => {});
   }, []);
+  const [saver] = useDataSaver();
   // Single-Coin Focus Mode while the drawer is open: see useScanner.
-  const { store, snap, down, resyncing, formationsFailed, scanning } = useScanner(inspect, formOnly === "1", markets);
+  const { store, snap, down, resyncing, formationsFailed, scanning } = useScanner(inspect, formOnly === "1", markets, saver);
   const mexcOn = markets.includes("MEXC");
 
   // Back on a discarded or reloaded tab: reopen the coin that was open in it.
@@ -144,11 +145,13 @@ export function Scanner() {
     return rows;
   }, [watching, starred, board.rows, board.extras, board.tf]);
 
-  // Lookup list: prefetched after the first scanner bootstrap, but not while focused (a coin restored
+  // Lookup list and coin page: prefetched after the first scanner bootstrap, but not while focused (a coin restored
   // on load): the drawer's lookup then fetches it when used.
   const hydrated = snap.bootstrapAt !== null;
   useEffect(() => {
-    if (hydrated && !inspect) prefetchUniverse();
+    if (!hydrated) return;
+    if (!inspect) prefetchUniverse();
+    preloadDrawer().catch(() => {}); // tried again when a coin is opened
   }, [hydrated, inspect]);
   // The real audio state, whichever control unlocked it (first gesture, unmute, slider, Test).
   const audioReady = useSyncExternalStore(onAudioState, isAudioUnlocked, () => false);
@@ -402,6 +405,7 @@ export function Scanner() {
 
         <StatusBar
           focusSymbol={inspect}
+          saver={saver}
           mood={moodOn ? mood.value : null}
           status={snap.status}
           tracked={snap.tracked}
@@ -413,7 +417,7 @@ export function Scanner() {
         />
 
         {/* Keyed by symbol: switching contracts tears down one feed (sending unsubs) and starts the next. */}
-        {inspect && <ContractDrawer key={inspect} symbol={inspect} seed={board.stale ? null : seedFor(inspect, [...(frozen?.rows ?? snap.rows), ...(frozen?.extras ?? snap.extras)])} onClose={closeDrawer} onOpenContract={openFromLookup} />}
+        {inspect && <LazyDrawer key={inspect} symbol={inspect} seed={board.stale ? null : seedFor(inspect, [...(frozen?.rows ?? snap.rows), ...(frozen?.extras ?? snap.extras)])} onClose={closeDrawer} onOpenContract={openFromLookup} />}
       </div>
       <PriceAlertBanner fired={fired} onOpen={openContract} onDismiss={dismissAlert} />
       {/* Sibling of the container, so its backdrop blur covers the whole viewport. */}

@@ -159,11 +159,6 @@ export function toTimeframe(src: readonly ContractKline[], tf: BiasTimeframe, v:
   return v.fold > 1 ? foldCandles(sorted, TF_MS[tf]) : sorted.slice(-TF_CANDLES);
 }
 
-/** Wall-clock fraction of the candle starting at `t` that has elapsed at `now` (0..1). */
-export function candleProgress(t: number, tf: BiasTimeframe, now: number): number {
-  return Math.max(0, Math.min(1, (now - t) / TF_MS[tf]));
-}
-
 /** Short uppercase label, e.g. "15M", "4H", "1W". */
 export const tfLabel = (tf: ChartTf): string => tf.toUpperCase();
 

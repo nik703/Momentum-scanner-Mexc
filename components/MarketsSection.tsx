@@ -1,9 +1,9 @@
 "use client";
 
-import { useBreakoutTfs, useMarkets } from "@/hooks/useAppSettings";
+import { useBreakoutTfs, useDataSaver, useMarkets } from "@/hooks/useAppSettings";
 import { BREAKOUT_TFS } from "@/lib/breakoutAlerts";
 import { MARKET_LABEL, MARKETS, type Market, type MarketMode } from "@/lib/coinId";
-import { SettingsRow } from "./SettingsPopover";
+import { SettingsRow, SettingsSwitch } from "./SettingsPopover";
 import { cx, SegmentedControl } from "./ui/primitives";
 
 const MODES = [
@@ -17,6 +17,7 @@ const CHIP = "inline-flex h-6 items-center rounded-[3px] border px-1.5 text-[10.
 /** Which exchanges the boards list coins from. */
 export function MarketsSection({ down }: { down: readonly Market[] }) {
   const { choice, chosen, setMode, pick } = useMarkets();
+  const [saver, setSaver] = useDataSaver();
   return (
     <div data-section="markets" data-testid="markets">
       <SettingsRow label="Coins from" hint="The exchanges the leaderboards list coins from">
@@ -44,6 +45,10 @@ export function MarketsSection({ down }: { down: readonly Market[] }) {
         </div>
       )}
       {down.length > 0 && <p className="px-2.5 pb-1.5 text-[10.5px] leading-[14px] text-alert">Not answering right now: {down.map((m) => MARKET_LABEL[m]).join(", ")}</p>}
+      <SettingsRow label="Data saver" hint="Refreshes the leaderboards about once a minute instead of live. An open coin and your price alerts stay live">
+        <SettingsSwitch label="Data saver: refresh the leaderboards about once a minute" testId="set-saver" checked={saver} onChange={setSaver} />
+      </SettingsRow>
+      {saver && <p className="px-2.5 pb-1.5 text-[10.5px] leading-[14px] text-fg-3">Boards refresh about once a minute. An open coin and price alerts stay live.</p>}
     </div>
   );
 }

@@ -8,12 +8,15 @@ import { VenueStreams } from "./venueStreams.ts";
  *
  * - A single 15s `{"method":"ping"}` heartbeat and a single reconnect loop (ReconnectingSocket).
  * - A registry of the channels the app currently WANTS. It is driven by `setFocus`:
- *     focus = null    -> scanner mode:      sub.tickers (market-wide)
+ *     focus = null    -> scanner mode:      sub.tickers (market-wide). One sub.ticker per listed coin
+ *                        was measured: about the same data, in 100 times as many messages.
  *     focus = SYMBOL  -> single-coin mode:  sub.ticker + sub.kline(Min1) + sub.deal for SYMBOL,
  *     Coins with a price alert (`setWatch`) that these don't cover get sub.deal, so short wicks
  *     count too, and in single-coin mode sub.ticker.
  *     While the search list is in use (`setSearch`): sub.tickers in either mode, and sub.deal for
  *     the coins it shows.
+ *     Data saver (`setSaver`): nothing for the boards; starred coins they don't have and coins with a
+ *     price alert get sub.ticker alone.
  *   On every (re)connect the whole registry is re-sent, so the active mode survives drops.
  * - Mode changes are diffed: unsub frames for channels being dropped are always sent BEFORE sub
  *   frames for new ones (unsub.tickers -> sub.ticker/kline/deal; unsub prev -> sub next).
@@ -53,12 +56,13 @@ export function focusChannels(symbol: string): ChannelSpec[] {
   ];
 }
 
-/** Trades of the alert coins `focus` doesn't cover, and their tickers unless the market-wide stream has them. */
-export function watchChannels(symbols: readonly string[], focus: string | null): ChannelSpec[] {
+/** Trades of the alert coins `focus` doesn't cover, and their tickers unless the market-wide stream has them. With `saver`, the tickers alone. */
+export function watchChannels(symbols: readonly string[], focus: string | null, saver = false): ChannelSpec[] {
   return symbols
     .filter((s) => s !== focus)
     .flatMap((s) => {
       const [ticker, , deal] = focusChannels(s);
+      if (saver) return [ticker];
       return focus === null ? [deal] : [ticker, deal];
     });
 }
@@ -91,6 +95,7 @@ class MexcMultiplexer {
   private registry: ChannelSpec[] = [];
   private focus: string | null | undefined = undefined; // undefined = not started
   private base: ChannelSpec[] = [];
+  private saver = false;
   private watch: readonly string[] = [];
   private search: readonly string[] | null = null;
   private listeners = new Set<Listener>();
@@ -109,8 +114,15 @@ class MexcMultiplexer {
     if (symbol === this.focus) return;
     this.focus = symbol;
     this.dropped = false;
-    this.base = symbol === null ? tickersChannels() : coinVenue(symbol) ? [] : focusChannels(symbol);
+    this.base = symbol === null || coinVenue(symbol) ? [] : focusChannels(symbol);
     this.apply();
+  }
+
+  /** Data saver: the boards are refreshed by their syncs alone. An open coin, alerts and search stay live. */
+  setSaver(on: boolean): void {
+    if (on === this.saver) return;
+    this.saver = on;
+    if (this.focus !== undefined) this.apply();
   }
 
   /** Coins with a price alert: every trade of theirs keeps coming, whatever is open. */
@@ -131,7 +143,7 @@ class MexcMultiplexer {
     if (this.focus !== undefined) this.apply();
   }
 
-  /** The same for starred coins. */
+  /** The same for starred coins the boards don't have. */
   setStarred(symbols: readonly string[]): void {
     this.starred = symbols;
     if (this.focus !== undefined) this.apply();
@@ -204,13 +216,17 @@ class MexcMultiplexer {
 
   private apply() {
     const mexc = (s: string) => coinVenue(s) === null;
+    const focus = this.focus ?? null;
     const next = uniqueChannels([
       ...this.base,
-      ...watchChannels(this.watch.filter(mexc), this.focus ?? null),
+      ...(focus !== null ? [] : this.saver ? this.starred.filter(mexc).map((s) => focusChannels(s)[0]) : tickersChannels()),
+      ...watchChannels(this.watch.filter(mexc), focus, this.saver),
       ...(this.search ? searchChannels(this.search.filter(mexc)) : []),
     ]);
-    const focus = this.focus ?? null;
-    this.venues.want(focus === null ? [...this.listings, ...this.starred] : [], [...(focus && !this.dropped ? [focus] : []), ...this.watch, ...(this.search ?? [])]);
+    this.venues.want(
+      [...(focus === null ? [...(this.saver ? [] : this.listings), ...this.starred] : []), ...this.watch],
+      [...(focus && !this.dropped ? [focus] : []), ...(this.saver ? [] : this.watch), ...(this.search ?? [])],
+    );
     const frames = diffChannels(this.registry, next);
     this.registry = next;
     this.ensureSocket();

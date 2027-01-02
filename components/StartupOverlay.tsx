@@ -1,6 +1,7 @@
 "use client";
 
 import { memo, useEffect, useState } from "react";
+import { useDataSaver } from "@/hooks/useAppSettings";
 import { useContractUniverse } from "@/hooks/useContractUniverse";
 import { mexcSocket } from "@/lib/mexcSocket";
 import { cx } from "./ui/primitives";
@@ -34,12 +35,13 @@ export const StartupOverlay = memo(function StartupOverlay({ marketLoaded, drawe
   const [socketOpen, setSocketOpen] = useState(false);
   const [subscribed, setSubscribed] = useState(false);
   // A failed symbol list counts as finished: search retries it on focus.
+  const [saver] = useDataSaver(); // no live prices to wait for
   const { status: symbols } = useContractUniverse();
 
   const steps = [
     { label: "Connecting MEXC Futures feed", done: socketOpen },
     { label: "Loading contracts and candles", done: marketLoaded },
-    { label: "Subscribing to live prices", done: subscribed },
+    { label: "Subscribing to live prices", done: subscribed || (saver && marketLoaded) },
     { label: "Loading symbol list", done: symbols === "ready" || symbols === "error" },
   ];
   const finished = steps.filter((s) => s.done).length;

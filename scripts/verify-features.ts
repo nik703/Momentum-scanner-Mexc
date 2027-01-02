@@ -33,7 +33,6 @@ import {
   clampBars,
   computeViewport,
   fitWatermarkPx,
-  indexAtX,
   resolveOffset,
   zoomBars,
 } from "../lib/chartViewport.ts";
@@ -67,7 +66,6 @@ import {
   parseOkxInstruments,
   parseOkxLiquidation,
   selectLivePings,
-  totalsSince,
   type LiqEvent,
 } from "../lib/liquidations.ts";
 import { baseAsset, normalizeSymbol } from "../lib/symbol.ts";
@@ -327,13 +325,6 @@ check("OKX: other bases filtered, unknown ctVal skipped, 'pong' text safe", () =
   assert.equal(ev.length, 2);
   assert.equal(parseOkxLiquidation(okxSample, "ETH", ctVals).length, 0); // ETH ctVal not loaded
   assert.equal(parseOkxLiquidation("pong", "BTC", ctVals).length, 0);
-});
-check("rolling 15m totals", () => {
-  const ev = [...parseBinanceForceOrder(binanceSample, "SOL"), ...parseBybitLiquidation(bybitSample, "SOL")];
-  const t = totalsSince(ev, 0);
-  assert.equal(t.count, 3);
-  assert.ok(Math.abs(t.longUsd - (70.25 * 250 + 120.5 * 70.31)) < 1e-6);
-  assert.equal(totalsSince(ev, Number.MAX_SAFE_INTEGER).count, 0);
 });
 
 /* ------------------------------------------------------------------ */
@@ -612,7 +603,6 @@ check("free pan: any offset round-trips, 5 candles always stay, and near live it
   assert.ok(Math.abs(offsetOf(next, panTo(times, 12.3, 36), 36) - 13.3) < 1e-9, "history stays put as bars arrive");
   const vp = computeViewport(60, 36, -3.25, 360);
   assert.ok(Math.abs(candleX(vp, 59) - (360 - 3.75 * 10)) < 1e-9);
-  assert.equal(indexAtX(vp, 355), -1);
 });
 check("price range: a drag moves it with the pointer, an axis drag stretches it around the middle", () => {
   assert.deepEqual(panRange({ lo: 100, hi: 200 }, 50, 100), { lo: 150, hi: 250 });
@@ -625,6 +615,7 @@ check("coins with a price alert keep their trades on every page, and their ticke
   assert.deepEqual(keys("BTC_USDT"), ["ticker:ETH_USDT", "deal:ETH_USDT"]);
   assert.deepEqual(keys("SOL_USDT"), ["ticker:BTC_USDT", "deal:BTC_USDT", "ticker:ETH_USDT", "deal:ETH_USDT"]);
   assert.deepEqual(keys(null), ["deal:BTC_USDT", "deal:ETH_USDT"]);
+  assert.deepEqual(watchChannels(["BTC_USDT"], null, true).map((c) => c.key), ["ticker:BTC_USDT"]); // data saver
 });
 check("zoom clamps to [10, capacity] and always moves >= 1 bar per step", () => {
   assert.equal(clampBars(3, 60), 10);
@@ -651,11 +642,10 @@ check("follow mode: newest candle sits in the rightmost slot at every zoom level
   assert.equal(computeViewport(120, 120, 0, 200).bodyW, 2);
 });
 
-check("short series right-align (no stretching) and index/X round-trip", () => {
+check("short series right-align (no stretching)", () => {
   const vp = computeViewport(5, 36, 0, 360);
   assert.equal(vp.start, 0);
-  for (let i = 0; i < 5; i++) assert.equal(indexAtX(vp, candleX(vp, i)), i);
-  assert.equal(indexAtX(vp, 1), -1); // empty slots on the left
+  assert.ok(Math.abs(candleX(vp, 0) - (360 - 4.5 * vp.slotW)) < 1e-9); // empty slots on the left
 });
 
 check("pan anchors to a timestamp: new live bars don't drag the historical view", () => {

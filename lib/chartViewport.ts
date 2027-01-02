@@ -142,13 +142,6 @@ export function candleX(vp: Viewport, i: number): number {
 /** Bar slot under plot X: may be past either end of the series. */
 export const slotAtX = (vp: Viewport, x: number): number => Math.ceil(vp.right - (vp.plotRight - x) / vp.slotW) - 1;
 
-/** Candle index under plot X, or -1. */
-export function indexAtX(vp: Viewport, x: number): number {
-  if (x < 0 || x > vp.plotRight) return -1;
-  const i = slotAtX(vp, x);
-  return i >= vp.start && i < vp.end ? i : -1;
-}
-
 /**
  * Background-price font size (CSS px) so the text spans ~60% of the plot width. `widthAt100` is
  * ctx.measureText(text).width at 100px. The result is clamped to [28, 68] and to 55% of the

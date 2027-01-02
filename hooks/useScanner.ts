@@ -88,7 +88,7 @@ export interface ScannerState {
 
 /**
  * Multi-coin scanner data: /api/scanner bootstrap + 60s background sync + the market-wide
- * `sub.tickers` stream, all on the shared MEXC multiplexer.
+ * `sub.tickers` stream (not with `saver`), all on the shared MEXC multiplexer.
  *
  * `focusSymbol` (the drawer's contract) switches the app into Single-Coin Focus Mode:
  *  - the multiplexer swaps sub.tickers for that contract's sub.ticker/kline/deal
@@ -99,7 +99,7 @@ export interface ScannerState {
  * Leaving focus resubscribes sub.tickers, runs one catch-up sync if the last one is older than 45s,
  * and restarts the interval.
  */
-export function useScanner(focusSymbol: string | null, formationsOn: boolean, markets: readonly Market[]): ScannerState {
+export function useScanner(focusSymbol: string | null, formationsOn: boolean, markets: readonly Market[], saver: boolean): ScannerState {
   const [store] = useState(() => new ScannerStore());
   const [resyncing, setResyncing] = useState(false);
   const focused = focusSymbol !== null;
@@ -119,7 +119,10 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean, ma
 
     const offMsg = mexcSocket.addListener((m) => {
       // In focus mode these only come for the search list; the paused boards must not take part of a minute.
-      if (m.channel === "push.tickers" && !focusedRef.current && Array.isArray(m.data)) store.applyTickers(m.data as WsTicker[]);
+      if (focusedRef.current) return;
+      if (m.channel === "push.tickers" && Array.isArray(m.data)) store.applyTickers(m.data as WsTicker[]);
+      // Other exchanges' coins come as push.tickers too: their push.ticker would count twice.
+      else if (m.channel === "push.ticker" && typeof m.symbol === "string" && !m.symbol.includes(".") && m.data) store.applyTickers([{ ...(m.data as WsTicker), symbol: m.symbol }]);
     });
     const offStatus = mexcSocket.onStatus((s) => {
       if (s === "open") everOpen = true;
@@ -237,12 +240,17 @@ export function useScanner(focusSymbol: string | null, formationsOn: boolean, ma
     };
   }, [store]);
 
+  // Turning the saver off resubscribes, and the first prices follow within seconds.
+  useEffect(() => {
+    store.setSaver(saver);
+    mexcSocket.setSaver(saver);
+  }, [saver, store]);
+
   // ---- focus mode switching (single owner of the multiplexer mode) ----
   useEffect(() => {
     const wasFocused = focusedRef.current;
     focusedRef.current = focused;
-    // Diffed on the shared socket: unsub.tickers -> sub.ticker/kline/deal(symbol); on a switch,
-    // unsub prev -> sub next; on close, unsub symbol -> sub.tickers.
+    // Diffed on the shared socket: every unsub is sent before the new subs.
     mexcSocket.setFocus(focusSymbol);
 
     const c = ctl.current;

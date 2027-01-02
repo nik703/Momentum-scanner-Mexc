@@ -85,6 +85,7 @@ There is also a hidden look. Try tapping the logo.
 An alert goes off the first time the coin's price reaches its level: a double ping three times, and a message that opens the coin when tapped. It is then deleted. Alerts show as dashed lines on the chart and in a list below it, where a tap deletes them. The same list shows how many you have on other coins, and opens to delete those too.
 
 - They are saved in the browser (50 at most) and watched on every page of the app, whichever coin is open.
+- With **Data saver** on they follow the price about every 2 seconds instead of every trade, so a very short wick can be missed.
 - **They only work while the app is open.** Phones pause pages in the background. If price is past the level when you return, the alert goes off then; if it crossed and came back meanwhile, it was missed.
 - When several go off together, the newest three show and the rest are counted.
 - With the app open in two tabs, both show the message but only one plays the sound.
@@ -107,6 +108,7 @@ For starred coins, on the timeframes you pick in the main page's settings (15M, 
 | Liquidation sources | Both | All 8 on |
 | Leaderboard rows (20–50) | Leaderboards | 25 |
 | Coins from (exchanges) | Leaderboards | All |
+| Data saver (boards refresh about once a minute instead of live; an open coin, starred coins that aren't on the boards and price alerts stay live) | Leaderboards | Off |
 | Breakout alert timeframes | Leaderboards | None |
 | Seasonal themes, market mood, big move shimmer | Leaderboards | On |
 | Smoothing for 10S and 1S candles | Contract page | On |
@@ -177,7 +179,7 @@ Browser ── GET /api/scanner ──► Vercel function ──► MEXC REST
 ```
 
 1. `/api/scanner` supplies the candle history. See [MEXC's request limit](#mexcs-request-limit) for how it is collected. It is fetched again every 60 seconds, when the tab becomes visible or the device comes back online, and after a reconnect. If the server didn't have every contract yet, it is asked again after 5 seconds.
-2. The browser's MEXC WebSocket supplies live prices and turnover in between.
+2. The browser's MEXC WebSocket supplies live prices and turnover in between. With **Data saver** on it doesn't, and the boards show each refresh's prices.
 3. Metrics for all three windows are computed together, so switching windows only re-sorts data already in memory.
 
 Coins of other exchanges come the same way: `/api/listings/{exchanges}` supplies their candles, and the browser connects to each of those exchanges for live prices (`lib/venueStreams.ts`), which are passed on in MEXC's message format. Binance's and Bybit's servers refuse some regions; their coins then come from the next exchange.
@@ -387,7 +389,9 @@ The live site counts page views with [Vercel Web Analytics](https://vercel.com/d
 | `components/Scanner.tsx` | Main page: filters, ranking and shortcuts |
 | `components/LeaderboardTable.tsx`, `components/ContractLookup.tsx` | One leaderboard; the symbol search |
 | `components/ContractDrawer.tsx` | Contract page |
-| `components/MicroChart.tsx`, `lib/chartViewport.ts` | Canvas chart, and its zoom and pan |
+| `components/MicroChart.tsx`, `lib/chartViewport.ts` | Canvas chart: touch, mouse and state, and its zoom and pan |
+| `components/chart/` | The chart's drawing: candles and axes, formations, indicators and MACD, shared sizes and colours |
+| `components/LazyDrawer.tsx` | Loads the coin page after the boards |
 | `components/DirectionalBiasBar.tsx`, `components/LiquidationsPanel.tsx` | Flow bias gauge; liquidations panel |
 | `components/StartupOverlay.tsx` | First-load cover |
 | `components/LoadingLine.tsx` | Progress line under the top bars |

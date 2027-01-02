@@ -105,6 +105,7 @@ export class ScannerStore {
   private away: SavedBoards | null = null;
   private late: ReadonlySet<string> = NOBODY;
   private hadGaps = false;
+  private saver = false;
   private clockOff = 0;
   private askSync: (() => void) | null = null;
   private meta = {
@@ -121,6 +122,11 @@ export class ScannerStore {
   };
 
   getSnapshot = () => this.snapshot;
+
+  /** Data saver: no live prices for the boards, so each sync's own prices count. */
+  setSaver(on: boolean) {
+    this.saver = on;
+  }
 
   start() {
     if (this.timer || this.paused) return;
@@ -200,7 +206,7 @@ export class ScannerStore {
       const known = this.syms.get(s.symbol);
       const prev = known?.foreign ? undefined : known; // an unconfirmed venue's figures are never carried over
       // Keep the freshest price: a WS tick newer than the snapshot wins.
-      const price = prev && tickAt > p.generatedAt ? prev.price : s.lastPrice;
+      const price = prev && !this.saver && tickAt > p.generatedAt ? prev.price : s.lastPrice;
       if (prev && s.at !== undefined && prev.at === s.at) {
         // Same server candles as last time: this state already has every tick since, so keep it.
         prev.price = price;
@@ -213,7 +219,7 @@ export class ScannerStore {
         continue;
       }
       // 24h figures from before the server's (the boards were paused) would turn the change since into turnover.
-      const last = prev && tickAt > (s.at ?? p.generatedAt) ? prev : undefined;
+      const last = prev && !this.saver && tickAt > (s.at ?? p.generatedAt) ? prev : undefined;
       const st: SymbolState = {
         symbol: s.symbol,
         at: s.at,
@@ -267,6 +273,7 @@ export class ScannerStore {
     this.meta.bootstrapAt = p.generatedAt;
     this.meta.source = p.source ?? "MEXC";
     this.meta.error = null;
+    if (this.saver) this.meta.lastTickAt = Date.now();
     this.dirty = true;
     this.flush(first); // the first load shows behind an open drawer too; later ones wait for resume()
   }
@@ -294,15 +301,17 @@ export class ScannerStore {
       const prev = known && !missedCandle(known, now) ? known : undefined;
       if (!prev) late.add(s.symbol);
       if (prev && prev.at === s.at) {
+        if (this.saver) prev.price = s.lastPrice;
         next.set(s.symbol, prev);
         continue;
       }
+      const live = this.saver ? undefined : prev;
       const st: SymbolState = {
         symbol: s.symbol,
         at: s.at,
-        price: prev?.price ?? s.lastPrice,
-        amount24: prev?.amount24 ?? s.amount24,
-        volume24: prev?.volume24 ?? s.volume24,
+        price: live?.price ?? s.lastPrice,
+        amount24: live?.amount24 ?? s.amount24,
+        volume24: live?.volume24 ?? s.volume24,
         t: s.k.t.slice(),
         o: s.k.o.slice(),
         c: s.k.c.slice(),
@@ -313,7 +322,7 @@ export class ScannerStore {
         anchorVolume24: Number.NaN,
         liveDelta: 0,
       };
-      const seen = prev && this.samples.get(s.symbol);
+      const seen = live && this.samples.get(s.symbol);
       if (seen?.length) {
         const from = seen.findLast((x) => x.t <= (s.at ?? 0)) ?? seen[0];
         const to = seen[seen.length - 1];
@@ -394,7 +403,7 @@ export class ScannerStore {
         amount24: finiteNonNeg(tk.amount24) ? tk.amount24 : undefined,
         volume24: finiteNonNeg(tk.volume24) ? tk.volume24 : undefined,
       };
-      mexc ||= !tk.symbol.includes(".");
+      mexc ||= !this.showMexc || !tk.symbol.includes(".");
       if (st.foreign && !sameCoin(clean.lastPrice, st.price)) {
         // The venue's candles are another coin's. A later sync may add the symbol again; a venue's
         // copy stays hidden until it gets through this same check.
@@ -515,7 +524,7 @@ export class ScannerStore {
     const nextPrev = new Map<string, ScannerRow>();
     // With a fallback-venue baseline, show only symbols MEXC has confirmed with a live tick, once
     // ticks are flowing (before the first tick, show the venue's list rather than a blank board).
-    const hideForeign = this.meta.lastTickAt !== null;
+    const hideForeign = this.meta.lastTickAt !== null && !this.saver;
     const add = (st: SymbolState, to: ScannerRow[]) => {
       const prev = this.prevRows.get(st.symbol);
       let tickDir: ScannerRow["tickDir"] = prev?.tickDir ?? 0;

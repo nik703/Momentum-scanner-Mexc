@@ -144,6 +144,9 @@ export const useBgPriceSetting = () => useBoolSetting("mexc_chart_bg_price", tru
 export const CHART_FORMATIONS_KEY = "mexc_chart_formations";
 export const useChartFormationsSetting = () => useBoolSetting(CHART_FORMATIONS_KEY, true);
 
+/** No live prices for the boards, only their refresh about once a minute. Default OFF. */
+export const useDataSaver = () => useBoolSetting("mexc_data_saver", false);
+
 /** Small extras on the main page. Default ON. */
 export const useSeasonalThemes = () => useBoolSetting("mexc_seasonal", true);
 export const useMarketMood = () => useBoolSetting("mexc_mood", true);
